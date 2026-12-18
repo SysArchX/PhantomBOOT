@@ -1,0 +1,288 @@
+#!/system/bin/sh
+# exit_phosh.sh
+# Encerra a sessao Debian Phosh, desmonta o rootfs com seguranca e devolve
+# o controle para a One UI (hwcomposer -> surfaceflinger -> zygote).
+#
+# Uso: /system/bin/sh /data/local/linux/scripts/exit_phosh.sh [motivo]
+# Pode ser chamado pelo enter_phosh.sh, pelo panic_button.sh ou manualmente
+# via adb/root.
+
+set -u
+
+PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/system/bin:/system/xbin:/vendor/bin:$PATH"
+export PATH
+
+IMG="${PHOSH_IMG:-/data/local/linux/debian-phosh.img}"
+BASE="${PHOSH_BASE:-/data/local/linux}"
+MNT="${PHOSH_MNT:-$BASE/mnt}"
+RUN_DIR="$BASE/run"
+EXIT_LOCK="$RUN_DIR/exit.lock"
+REASON="${1:-manual}"
+
+log() { printf '[%s] [exit] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
+
+if [ "$(id -u)" != "0" ]; then
+    printf '[exit] ERRO: este script precisa rodar como root (uid=0)\n' >&2
+    exit 1
+fi
+
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+# Serializa encerramentos concorrentes (sessao + panic button, por exemplo).
+_acquired=0
+_i=0
+while [ "$_i" -lt 30 ]; do
+    if mkdir "$EXIT_LOCK" 2>/dev/null; then
+        _acquired=1
+        break
+    fi
+    sleep 1
+    _i=$((_i + 1))
+done
+if [ "$_acquired" != "1" ]; then
+    log "exit.lock antigo detectado; removendo"
+    rm -rf "$EXIT_LOCK"
+    mkdir "$EXIT_LOCK" 2>/dev/null || true
+fi
+printf '%s\n' "$$" > "$EXIT_LOCK/pid" 2>/dev/null || true
+
+release_exit_lock() {
+    _rc=$?
+    rm -rf "$EXIT_LOCK" 2>/dev/null || true
+    exit "$_rc"
+}
+trap release_exit_lock 0
+trap 'exit 130' INT TERM HUP
+
+log "iniciando retorno ao Android (motivo: $REASON)"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+is_mounted() {
+    _want="$1"
+    while read -r _dev _mp _rest; do
+        [ "$_mp" = "$_want" ] && return 0
+    done < /proc/mounts
+    return 1
+}
+
+# Encerra o watchdog do botao fisico e seus leitores de /dev/input.
+kill_watchdog() {
+    _self="$$"
+    _parent="${PPID:-0}"
+    for _p in /proc/[0-9]*; do
+        [ -d "$_p" ] || continue
+        _pid="${_p#/proc/}"
+        [ "$_pid" = "$_self" ] && continue
+        [ "$_pid" = "$_parent" ] && continue
+        _cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null || true)"
+        [ -n "$_cmd" ] || continue
+        case "$_cmd" in
+            *panic_button.sh*|*"dd if=/dev/input/event"*)
+                kill "$_pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+    rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp "$RUN_DIR/watchdog.pid" 2>/dev/null || true
+}
+
+# Encerra todo processo cujo root do chroot seja $MNT.
+kill_chroot_processes() {
+    _pids=""
+    for _p in /proc/[0-9]*; do
+        [ -d "$_p" ] || continue
+        _pid="${_p#/proc/}"
+        [ "$_pid" = "$$" ] && continue
+        _root="$(readlink "$_p/root" 2>/dev/null || true)"
+        if [ "$_root" = "$MNT" ]; then
+            _pids="$_pids $_pid"
+        fi
+    done
+
+    if [ -z "$_pids" ]; then
+        log "nenhum processo ativo dentro do chroot"
+        return 0
+    fi
+
+    log "enviando SIGTERM aos processos do chroot:$_pids"
+    for _pid in $_pids; do
+        kill -TERM "$_pid" 2>/dev/null || true
+    done
+
+    _n=0
+    while [ "$_n" -lt 12 ]; do
+        _alive=""
+        for _pid in $_pids; do
+            if [ -d "/proc/$_pid" ]; then
+                _alive="$_alive $_pid"
+            fi
+        done
+        if [ -z "$_alive" ]; then
+            log "processos do chroot encerrados"
+            return 0
+        fi
+        sleep 0.3 2>/dev/null || sleep 1
+        _n=$((_n + 1))
+    done
+
+    if [ -n "${_alive:-}" ]; then
+        log "forcando SIGKILL nos processos restantes:$_alive"
+        for _pid in $_alive; do
+            kill -KILL "$_pid" 2>/dev/null || true
+        done
+        sleep 0.5 2>/dev/null || sleep 1
+    fi
+    return 0
+}
+
+unmount_with_retry() {
+    _mp="$1"
+    is_mounted "$_mp" || return 0
+
+    log "desmontando $_mp"
+    _n=0
+    while [ "$_n" -lt 4 ]; do
+        if umount "$_mp" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
+        _n=$((_n + 1))
+    done
+
+    # Ultimo recurso: desmontagem lazy+force, para nao deixar o Android preso.
+    log "aviso: $_mp ocupado; usando umount -lf"
+    umount -lf "$_mp" 2>/dev/null || true
+    return 0
+}
+
+start_and_wait() {
+    _svc="$1"
+    _before="$(getprop "init.svc.$_svc" 2>/dev/null || true)"
+    if [ "$_before" = "running" ]; then
+        log "servico $_svc ja esta running"
+        return 0
+    fi
+
+    log "iniciando servico Android: $_svc"
+    start "$_svc" 2>/dev/null || true
+
+    _n=0
+    while [ "$_n" -lt 40 ]; do
+        _st="$(getprop "init.svc.$_svc" 2>/dev/null || true)"
+        if [ "$_st" = "running" ]; then
+            log "servico $_svc: running"
+            return 0
+        fi
+        sleep 0.25 2>/dev/null || sleep 1
+        _n=$((_n + 1))
+    done
+
+    log "aviso: $_svc nao ficou running (estado '${_st:-desconhecido}')"
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# 1) Mata watchdog e processos do chroot
+# ---------------------------------------------------------------------------
+kill_watchdog
+kill_chroot_processes
+
+# ---------------------------------------------------------------------------
+# 2) Desmonta bind-mounts e rootfs em ordem reversa da montagem
+#    enter: imagem -> /dev -> /dev/pts -> /proc -> /sys
+#    exit:  /sys -> /proc -> /dev/pts -> /dev -> imagem
+# ---------------------------------------------------------------------------
+unmount_with_retry "$MNT/home/user/AndroidDownloads"
+unmount_with_retry "$MNT/sys"
+unmount_with_retry "$MNT/proc"
+unmount_with_retry "$MNT/dev/pts"
+unmount_with_retry "$MNT/dev"
+unmount_with_retry "$MNT"
+
+sync
+
+# ---------------------------------------------------------------------------
+# 3) Libera o loop device
+# ---------------------------------------------------------------------------
+LOOP_DEV=""
+if [ -f "$RUN_DIR/loop" ]; then
+    LOOP_DEV="$(cat "$RUN_DIR/loop" 2>/dev/null || true)"
+fi
+
+if [ -n "$LOOP_DEV" ]; then
+    log "liberando loop device $LOOP_DEV"
+    losetup -d "$LOOP_DEV" 2>/dev/null || true
+fi
+
+# Fallback: procura qualquer loop associado a imagem, caso o arquivo de estado
+# tenha se perdido.
+if command -v losetup >/dev/null 2>&1; then
+    losetup -a 2>/dev/null | while IFS=: read -r _loop _rest; do
+        case "$_rest" in
+            *"($IMG)"*)
+                [ -n "$_loop" ] && losetup -d "$_loop" 2>/dev/null || true
+                ;;
+        esac
+    done
+fi
+
+rm -f "$RUN_DIR/loop"
+
+# ---------------------------------------------------------------------------
+# 4) Devolve o display e o framework para a One UI
+# ---------------------------------------------------------------------------
+log "restaurando servicos graficos do Android"
+
+# HWC primeiro, depois SurfaceFlinger e por ultimo zygote.
+if [ -s "$RUN_DIR/stopped_hwc" ]; then
+    while IFS= read -r _svc; do
+        [ -n "$_svc" ] || continue
+        start_and_wait "$_svc" || true
+    done < "$RUN_DIR/stopped_hwc"
+fi
+
+if [ -f "$RUN_DIR/needs_surfaceflinger" ]; then
+    start_and_wait surfaceflinger || true
+elif [ ! -f "$RUN_DIR/needs_zygote" ] \
+     && [ ! -f "$RUN_DIR/needs_zygote_secondary" ] \
+     && [ "$(getprop init.svc.surfaceflinger 2>/dev/null || true)" != "running" ]; then
+    # Sem estado salvo (ex.: exit manual): garante o basico do Android.
+    start_and_wait surfaceflinger || true
+fi
+
+if [ -f "$RUN_DIR/needs_zygote_secondary" ]; then
+    start_and_wait zygote_secondary || true
+fi
+
+if [ -f "$RUN_DIR/needs_zygote" ]; then
+    start_and_wait zygote || true
+elif [ "$(getprop init.svc.zygote 2>/dev/null || true)" != "running" ] \
+     && [ ! -f "$RUN_DIR/needs_surfaceflinger" ]; then
+    start_and_wait zygote || true
+fi
+
+sleep 1
+
+SF_STATE="$(getprop init.svc.surfaceflinger 2>/dev/null || true)"
+ZYGOTE_STATE="$(getprop init.svc.zygote 2>/dev/null || true)"
+log "estado final: surfaceflinger=${SF_STATE:-?} zygote=${ZYGOTE_STATE:-?}"
+
+if [ "$SF_STATE" != "running" ] || [ "$ZYGOTE_STATE" != "running" ]; then
+    log "AVISO: Android nao voltou completamente. Use 'reboot' se a tela continuar preta."
+    if [ "${PHOSH_REBOOT_FALLBACK:-0}" = "1" ]; then
+        log "PHOSH_REBOOT_FALLBACK=1: solicitando reboot de emergencia"
+        setprop sys.powerctl reboot 2>/dev/null || true
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 5) Limpa o estado da sessao
+# ---------------------------------------------------------------------------
+rm -f "$RUN_DIR/needs_zygote" "$RUN_DIR/needs_zygote_secondary" \
+      "$RUN_DIR/needs_surfaceflinger" "$RUN_DIR/stopped_hwc" \
+      "$RUN_DIR/trigger" 2>/dev/null || true
+rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp 2>/dev/null || true
+
+log "retorno ao Android concluido"
+exit 0

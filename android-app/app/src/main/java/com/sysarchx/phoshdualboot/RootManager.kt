@@ -1,0 +1,378 @@
+package com.sysarchx.phoshdualboot
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import com.topjohnwu.superuser.Shell
+import java.io.File
+import java.io.FileOutputStream
+
+data class DeviceStatus(
+    val rootGranted: Boolean = false,
+    val imageFound: Boolean = false,
+    val imageBytes: Long = 0L,
+    val drmAvailable: Boolean = false,
+    val inputDevices: Int = 0,
+    val scriptsInstalled: Boolean = false,
+    val binariesInstalled: Boolean = false,
+    val freeDataBytes: Long = 0L,
+    val rootChecked: Boolean = false,
+    val error: String? = null,
+) {
+    val ready: Boolean
+        get() = rootGranted && imageFound && drmAvailable && inputDevices > 0 &&
+            scriptsInstalled && binariesInstalled
+}
+
+object RootManager {
+    const val BASE_DIR = "/data/local/linux"
+    const val IMAGE_PATH = "$BASE_DIR/debian-phosh.img"
+    const val SCRIPTS_DIR = "$BASE_DIR/scripts"
+    const val BIN_DIR = "$BASE_DIR/bin"
+    const val RUN_DIR = "$BASE_DIR/run"
+    const val LOG_PATH = "$BASE_DIR/boot.log"
+
+    private const val DEVICE_SCRIPTS_MARKER = "PHOSHDUALBOOT_SCRIPTS_OK"
+    private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
+    private const val LAUNCH_FAIL_MARKER = "PHOSHDUALBOOT_LAUNCH_FAIL"
+
+    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh")
+    private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
+    private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
+
+    init {
+        Shell.enableVerboseLogging = false
+    }
+
+    private fun q(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    fun requestRoot(): Boolean {
+        return try {
+            Shell.getShell()
+            Shell.isAppGrantedRoot() == true &&
+                Shell.cmd("id -u").exec().getOut().any { it.trim() == "0" }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun inspect(context: Context, reinstallScripts: Boolean): DeviceStatus {
+        val root = requestRoot()
+        if (!root) {
+            return DeviceStatus(rootChecked = true, error = "Root não concedido pelo KernelSU.")
+        }
+
+        var scriptsOk = false
+        var binariesOk = false
+        var error: String? = null
+
+        if (reinstallScripts) {
+            val scriptResult = installScripts(context)
+            scriptsOk = scriptResult.first
+            if (!scriptsOk) error = scriptResult.second
+
+            val binaryResult = installBinaries(context)
+            binariesOk = binaryResult.first
+            if (!binariesOk && error == null) error = binaryResult.second
+        } else {
+            scriptsOk = Shell.cmd(
+                "[ -x ${q("$SCRIPTS_DIR/enter_phosh.sh")} ] && " +
+                    "[ -x ${q("$SCRIPTS_DIR/exit_phosh.sh")} ] && " +
+                    "[ -x ${q("$SCRIPTS_DIR/panic_button.sh")} ] && echo yes"
+            ).exec().getOut().any { it.trim() == "yes" }
+
+            binariesOk = Shell.cmd(
+                "[ -x ${q("$BIN_DIR/e2fsck")} ] && " +
+                    "[ -x ${q("$BIN_DIR/resize2fs")} ] && " +
+                    "[ -x ${q("$BIN_DIR/zstd")} ] && echo yes"
+            ).exec().getOut().any { it.trim() == "yes" }
+        }
+
+        val imageBytes = readImageSize()
+        val drm = Shell.cmd("[ -c /dev/dri/card0 ] && echo yes")
+            .exec().getOut().any { it.trim() == "yes" }
+        val inputCount = countInputDevices()
+        val freeBytes = readFreeDataBytes()
+
+        return DeviceStatus(
+            rootGranted = true,
+            rootChecked = true,
+            imageFound = imageBytes >= 0L,
+            imageBytes = imageBytes.coerceAtLeast(0L),
+            drmAvailable = drm,
+            inputDevices = inputCount,
+            scriptsInstalled = scriptsOk,
+            binariesInstalled = binariesOk,
+            freeDataBytes = freeBytes,
+            error = error,
+        )
+    }
+
+    private fun readImageSize(): Long {
+        val out = Shell.cmd(
+            "if [ -f ${q(IMAGE_PATH)} ]; then " +
+                "stat -c %s ${q(IMAGE_PATH)} 2>/dev/null || echo 0; " +
+                "else echo MISSING; fi"
+        ).exec().getOut()
+        val token = out.firstOrNull { it.isNotBlank() }?.trim()
+        return token?.toLongOrNull() ?: -1L
+    }
+
+    private fun countInputDevices(): Int {
+        val out = Shell.cmd("ls /dev/input/event* 2>/dev/null | wc -l")
+            .exec().getOut()
+        return out.firstOrNull { it.isNotBlank() }?.trim()?.toIntOrNull() ?: 0
+    }
+
+    private fun readFreeDataBytes(): Long {
+        val out = Shell.cmd("stat -f -c '%a %S' /data 2>/dev/null || echo '0 0'")
+            .exec().getOut()
+        val parts = out.firstOrNull { it.isNotBlank() }?.trim()?.split(Regex("\\s+")) ?: emptyList()
+        if (parts.size >= 2) {
+            val blocks = parts[0].toLongOrNull()
+            val blockSize = parts[1].toLongOrNull()
+            if (blocks != null && blockSize != null) return blocks * blockSize
+        }
+        val dfOut = Shell.cmd("df -k /data 2>/dev/null | tail -n 1").exec().getOut()
+        val columns = dfOut.firstOrNull { it.isNotBlank() }?.trim()?.split(Regex("\\s+")) ?: emptyList()
+        val availableKb = columns.getOrNull(3)?.toLongOrNull()
+        return availableKb?.times(1024L) ?: 0L
+    }
+
+    private fun installScripts(context: Context): Pair<Boolean, String?> {
+        return try {
+            val delimiter = "PHOSHDUALBOOT_EOF_${System.nanoTime()}"
+            val builder = StringBuilder()
+            builder.append("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)} || exit 1\n")
+            for (name in ALL_SCRIPTS) {
+                val raw = context.assets.open(name).bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }.replace("\r\n", "\n")
+                if (raw.contains(delimiter)) {
+                    return Pair(false, "Delimitador de script inválido.")
+                }
+                builder.append("cat > ${q("$SCRIPTS_DIR/$name")} <<'$delimiter'\n")
+                builder.append(raw)
+                if (!raw.endsWith("\n")) builder.append('\n')
+                builder.append("$delimiter\n")
+                builder.append("chmod 0755 ${q("$SCRIPTS_DIR/$name")} || exit 1\n")
+                builder.append("chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true\n")
+            }
+            builder.append("echo $DEVICE_SCRIPTS_MARKER\n")
+
+            val result = Shell.cmd(builder.toString()).exec()
+            val output = (result.out + result.err).joinToString("\n")
+            if (result.isSuccess && output.contains(DEVICE_SCRIPTS_MARKER)) {
+                Pair(true, null)
+            } else {
+                Pair(false, output.ifBlank { "Falha ao instalar scripts." })
+            }
+        } catch (t: Throwable) {
+            Pair(false, t.message ?: "Falha ao ler assets de scripts.")
+        }
+    }
+
+    private fun installBinaries(context: Context): Pair<Boolean, String?> {
+        return try {
+            val builder = StringBuilder()
+            builder.append("mkdir -p ${q(BIN_DIR)} || exit 1\n")
+            for (name in BINARIES) {
+                // O binario e copiado pelo app para o cache; o root o move para BIN_DIR.
+                val cacheFile = File(context.cacheDir, name)
+                if (!cacheFile.exists()) {
+                    context.assets.open(name).use { input ->
+                        FileOutputStream(cacheFile).use { output -> input.copyTo(output) }
+                    }
+                }
+                builder.append("cp ${q(cacheFile.absolutePath)} ${q("$BIN_DIR/$name")} || exit 1\n")
+                builder.append("chmod 0755 ${q("$BIN_DIR/$name")} || exit 1\n")
+                builder.append("chown 0:0 ${q("$BIN_DIR/$name")} 2>/dev/null || true\n")
+            }
+            builder.append("echo PHOSHDUALBOOT_BINARIES_OK\n")
+
+            val result = Shell.cmd(builder.toString()).exec()
+            val output = (result.out + result.err).joinToString("\n")
+            if (result.isSuccess && output.contains("PHOSHDUALBOOT_BINARIES_OK")) {
+                Pair(true, null)
+            } else {
+                Pair(false, output.ifBlank { "Falha ao instalar binários auxiliares." })
+            }
+        } catch (t: Throwable) {
+            Pair(false, t.message ?: "Falha ao preparar binários auxiliares.")
+        }
+    }
+
+    fun importImage(
+        context: Context,
+        sourceUri: Uri,
+        allocatedBytes: Long,
+        onProgress: (String, Float) -> Unit,
+    ): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+
+        val binaries = installBinaries(context)
+        if (!binaries.first) return Pair(false, binaries.second ?: "Falha nos binários auxiliares.")
+
+        val installScriptsResult = installScripts(context)
+        if (!installScriptsResult.first) {
+            return Pair(false, installScriptsResult.second ?: "Falha nos scripts.")
+        }
+
+        val cacheFile = File(context.cacheDir, "phoshdualboot-import")
+        val tempImage = "$BASE_DIR/.debian-phosh.img.import"
+        val finalImage = IMAGE_PATH
+
+        return try {
+            onProgress("Copiando imagem selecionada…", 0f)
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(cacheFile).use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var total = 0L
+                    var read: Int
+                    while (true) {
+                        read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        output.write(buffer, 0, read)
+                        total += read
+                        if (total % (8 * 1024 * 1024) == 0L) {
+                            onProgress("Copiando imagem selecionada…", -1f)
+                        }
+                    }
+                    output.flush()
+                }
+            } ?: return Pair(false, "Não foi possível abrir o arquivo selecionado.")
+
+            val isZstd = cacheFile.name.endsWith(".zst", ignoreCase = true) ||
+                run {
+                    val bytes = cacheFile.inputStream().use { it.readNBytes(4) }
+                    bytes.size >= 4 && bytes[0] == 0x28.toByte() &&
+                        bytes[1] == 0xB5.toByte() && bytes[2] == 0x2F.toByte() &&
+                        bytes[3] == 0xFD.toByte()
+                }
+
+            Shell.cmd("rm -f ${q(tempImage)}").exec()
+
+            if (isZstd) {
+                onProgress("Descompactando imagem (zstd)…", -1f)
+                val result = Shell.cmd(
+                    "${q("$BIN_DIR/zstd")} -d -f ${q(cacheFile.absolutePath)} -o ${q(tempImage)}"
+                ).exec()
+                if (!result.isSuccess) {
+                    Shell.cmd("rm -f ${q(tempImage)}").exec()
+                    return Pair(false, (result.out + result.err).joinToString("\n")
+                        .ifBlank { "Falha na descompactação zstd." })
+                }
+            } else {
+                onProgress("Copiando imagem para o armazenamento Linux…", -1f)
+                val result = Shell.cmd(
+                    "cp ${q(cacheFile.absolutePath)} ${q(tempImage)} || exit 1"
+                ).exec()
+                if (!result.isSuccess) {
+                    Shell.cmd("rm -f ${q(tempImage)}").exec()
+                    return Pair(false, (result.out + result.err).joinToString("\n")
+                        .ifBlank { "Falha ao copiar a imagem." })
+                }
+            }
+
+            // Redimensiona apenas se o tamanho alocado for maior que a imagem base.
+            if (allocatedBytes > 0L) {
+                onProgress("Verificando tamanho da partição ext4…", -1f)
+                val baseSize = Shell.cmd("stat -c %s ${q(tempImage)} 2>/dev/null || echo 0")
+                    .exec().getOut().firstOrNull()?.trim()?.toLongOrNull() ?: 0L
+                if (allocatedBytes > baseSize) {
+                    onProgress("Redimensionando partição ext4…", -1f)
+                    val truncate = Shell.cmd(
+                        "truncate -s $allocatedBytes ${q(tempImage)} 2>/dev/null || " +
+                            "dd if=/dev/zero of=${q(tempImage)} bs=1M " +
+                            "seek=${allocatedBytes / (1024 * 1024)} count=0 conv=notrunc 2>/dev/null"
+                    ).exec()
+                    if (!truncate.isSuccess) {
+                        Shell.cmd("rm -f ${q(tempImage)}").exec()
+                        return Pair(false, (truncate.out + truncate.err).joinToString("\n")
+                            .ifBlank { "Falha ao alocar espaço em disco." })
+                    }
+
+                    val fsck = Shell.cmd("${q("$BIN_DIR/e2fsck")} -fy ${q(tempImage)}")
+                        .exec()
+                    // e2fsck retorna 1 quando corrige erros; isso não é falha fatal.
+                    if (fsck.code > 1) {
+                        Shell.cmd("rm -f ${q(tempImage)}").exec()
+                        return Pair(false, (fsck.out + fsck.err).joinToString("\n")
+                            .ifBlank { "Falha no e2fsck." })
+                    }
+
+                    val resize = Shell.cmd("${q("$BIN_DIR/resize2fs")} ${q(tempImage)}")
+                        .exec()
+                    if (!resize.isSuccess) {
+                        Shell.cmd("rm -f ${q(tempImage)}").exec()
+                        return Pair(false, (resize.out + resize.err).joinToString("\n")
+                            .ifBlank { "Falha no resize2fs." })
+                    }
+                }
+            }
+
+            onProgress("Finalizando instalação…", -1f)
+            val move = Shell.cmd("mv -f ${q(tempImage)} ${q(finalImage)}").exec()
+            if (!move.isSuccess) {
+                Shell.cmd("rm -f ${q(tempImage)}").exec()
+                return Pair(false, (move.out + move.err).joinToString("\n")
+                    .ifBlank { "Falha ao mover a imagem final." })
+            }
+            Shell.cmd("chmod 0600 ${q(finalImage)} 2>/dev/null || true").exec()
+
+            cacheFile.delete()
+            onProgress("Pronto!", 1f)
+            Pair(true, "Imagem instalada com sucesso.")
+        } catch (t: Throwable) {
+            Shell.cmd("rm -f ${q(tempImage)}").exec()
+            cacheFile.delete()
+            Pair(false, t.message ?: "Falha inesperada na importação.")
+        }
+    }
+
+    fun removeImage(): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        val result = Shell.cmd("rm -f ${q(IMAGE_PATH)} ${q("$BASE_DIR/.debian-phosh.img.import")}").exec()
+        return if (result.isSuccess) {
+            Pair(true, "Imagem removida.")
+        } else {
+            Pair(false, (result.out + result.err).joinToString("\n").ifBlank { "Falha ao remover a imagem." })
+        }
+    }
+
+    fun launchDualBoot(): Pair<Boolean, String> {
+        val command = buildString {
+            append("mkdir -p ${q(RUN_DIR)} || exit 1\n")
+            append(": > ${q(LOG_PATH)} 2>/dev/null || true\n")
+            append("if command -v nohup >/dev/null 2>&1; then\n")
+            append("  nohup /system/bin/sh ${q("$SCRIPTS_DIR/enter_phosh.sh")} >> ${q(LOG_PATH)} 2>&1 < /dev/null &\n")
+            append("else\n")
+            append("  ( trap '' HUP; exec /system/bin/sh ${q("$SCRIPTS_DIR/enter_phosh.sh")} >> ${q(LOG_PATH)} 2>&1 ) < /dev/null &\n")
+            append("fi\n")
+            append("echo \$! > ${q("$RUN_DIR/app-enter.pid")}\n")
+            append("sleep 1\n")
+            append("pid=\$(cat ${q("$RUN_DIR/app-enter.pid")} 2>/dev/null)\n")
+            append("if [ -n \"\$pid\" ] && kill -0 \"\$pid\" 2>/dev/null; then echo $LAUNCH_MARKER; else echo $LAUNCH_FAIL_MARKER; fi\n")
+        }
+        val result = Shell.cmd(command).exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (output.contains(LAUNCH_MARKER) && result.isSuccess) {
+            Pair(true, "Transferência iniciada.")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao iniciar o script de entrada." })
+        }
+    }
+
+    fun isLaunchAlive(): Boolean {
+        val output = Shell.cmd(
+            "pid=\$(cat ${q("$RUN_DIR/app-enter.pid")} 2>/dev/null); " +
+                "if [ -n \"\$pid\" ] && kill -0 \"\$pid\" 2>/dev/null; then echo alive; else echo dead; fi"
+        ).exec().getOut()
+        return output.any { it.trim() == "alive" }
+    }
+
+    fun readLogTail(lines: Int): List<String> {
+        val safe = lines.coerceIn(1, 200)
+        return Shell.cmd("tail -n $safe ${q(LOG_PATH)} 2>/dev/null || true").exec().getOut()
+    }
+}
