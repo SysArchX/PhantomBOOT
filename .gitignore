@@ -10,3 +10,5 @@ android-app/app/build/
 # IDE
 .idea/
 *.iml
+
+local.properties
