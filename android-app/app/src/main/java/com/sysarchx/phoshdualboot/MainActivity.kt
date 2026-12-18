@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
         )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
-            PhoshDualBootTheme {
+            PhoshDualBootTheme(darkTheme = true) {
                 LauncherScreen()
             }
         }
@@ -737,6 +737,7 @@ private fun EmergencyHint() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImportDialog(
     selectedName: String?,
@@ -801,7 +802,7 @@ private fun ImportDialog(
 
                 Text("Espaço a alocar para o Linux", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(8, 16, 32, 64, 128).forEach { gb ->
                         FilterChip(
                             selected = allocatedGb == gb,
