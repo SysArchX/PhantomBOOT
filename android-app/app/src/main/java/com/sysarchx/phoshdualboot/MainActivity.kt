@@ -158,9 +158,11 @@ private fun PhoshApp() {
         scope.launch {
             val apk = withContext(Dispatchers.IO) {
                 Updater.download(context, info) { pct, done, total ->
-                    updateProgress = pct
-                    updateDoneBytes = done
-                    updateTotalBytes = if (total > 0) total else updateTotalBytes
+                    scope.launch(Dispatchers.Main) {
+                        updateProgress = pct
+                        updateDoneBytes = done
+                        updateTotalBytes = if (total > 0) total else updateTotalBytes
+                    }
                 }
             }
             if (apk == null) {
