@@ -100,6 +100,7 @@ private fun PhoshApp() {
     var logText by remember { mutableStateOf("") }
     var launchError by remember { mutableStateOf<String?>(null) }
     var launchLog by remember { mutableStateOf("") }
+    var updateResultMsg by remember { mutableStateOf<String?>(null) }
 
     var showImport by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -148,10 +149,26 @@ private fun PhoshApp() {
         val info = updateInfo ?: return
         updateBusy = true
         updateDone = null
+        updateProgress = 0
+        updateDoneBytes = 0L
+        updateTotalBytes = info.size
         scope.launch {
-            val (ok, msg) = withContext(Dispatchers.IO) { Updater.startBackgroundUpdate(info.version) }
+            val apk = withContext(Dispatchers.IO) {
+                Updater.download(context, info) { pct, done, total ->
+                    updateProgress = pct
+                    updateDoneBytes = done
+                    updateTotalBytes = if (total > 0) total else updateTotalBytes
+                }
+            }
+            if (apk == null) {
+                updateBusy = false
+                updateDone = "Falha ao baixar a atualização."
+                return@launch
+            }
+            updateProgress = 100
+            val (ok, msg) = withContext(Dispatchers.IO) { Updater.installAsRoot(apk) }
             updateBusy = false
-            updateDone = if (ok) msg else "Falha ao iniciar: $msg"
+            updateDone = if (ok) msg else "Falha ao instalar: $msg"
         }
     }
 
@@ -160,7 +177,9 @@ private fun PhoshApp() {
         val installResult = withContext(Dispatchers.IO) { Updater.readInstallResult() }
         if (installResult != null) {
             withContext(Dispatchers.IO) { Updater.clearInstallResult() }
-            if (!installResult.contains("Success", ignoreCase = true)) {
+            if (installResult.contains("Success", ignoreCase = true)) {
+                updateResultMsg = "Atualização instalada com sucesso."
+            } else {
                 launchError = "A atualização anterior falhou: " + installResult.take(400)
             }
         }
@@ -309,6 +328,20 @@ private fun PhoshApp() {
                         Text("Atenção", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 16.sp)
                         Spacer(Modifier.height(8.dp))
                         Text(launchError ?: "", color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = updateResultMsg != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text("Atualização", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 16.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(updateResultMsg ?: "", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
                     }
                 }
             }

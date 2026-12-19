@@ -88,6 +88,13 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.15
+
+- Atualização voltou a mostrar progresso (%) no app: download com barra e bytes; instalação desanexada ao final.
+- Resultado da instalação anterior é exibido ao abrir o app (sucesso ou falha).
+- Otimizações: CPU em modo performance no Phosh, `WLR_DEBUG=error`, `nice` no phosh-session, `noatime` no `/dev/shm`.
+- Codinome do projeto: **Phantom**.
+
 ## Novidades da v1.1.14
 
 - **Tela não trava ao desligar com o botão power**: o botão power não tenta mais suspender/blankar a tela (que ficava presa ao reacender). No Phosh a tela permanece acesa (consistente com o wakelock e o `idle-delay=0`). O console blanking do kernel também é desligado.
