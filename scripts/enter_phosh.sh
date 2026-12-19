@@ -18,9 +18,12 @@ MNT="${PHOSH_MNT:-$BASE/mnt}"
 RUN_DIR="$BASE/run"
 LOCK_DIR="$BASE/.phoshdualboot.lock"
 
-# Log remoto: a VPS recebe POST/PUT em REPORT_URL (arquivo salvo em uploads/).
+# Log remoto: a VPS recebe POST/PUT em REPORT_URL somente com token.
+# Os logs ficam fora da pasta publica do servidor.
 REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
+REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-49ae688e43baec746d5e939d7667bdef}"
 export PHOSH_REPORT_URL="$REPORT_URL"
+export PHOSH_REPORT_TOKEN="$REPORT_TOKEN"
 _MODEL_SAFE="$(getprop ro.product.model 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')"
 [ -n "$_MODEL_SAFE" ] || _MODEL_SAFE="device"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-${_MODEL_SAFE}-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo boot)}"
@@ -427,6 +430,7 @@ export LANG=C.UTF-8
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
 REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
+REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-49ae688e43baec746d5e939d7667bdef}"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
 REPORT_DIR=/tmp/phosh-report
 mkdir -p "$REPORT_DIR" /var/log /run
@@ -435,13 +439,13 @@ upload_file() {
     _uf="$1"; _un="$2"
     [ -s "$_uf" ] || return 0
     if command -v curl >/dev/null 2>&1; then
-        if curl -sS --max-time 20 -X POST -H "X-Filename: $_un" --data-binary "@$_uf" "$REPORT_URL" >/dev/null 2>&1; then
+        if curl -sS --max-time 20 -X POST -H "X-Upload-Token: $REPORT_TOKEN" -H "X-Filename: $_un" --data-binary "@$_uf" "$REPORT_URL" >/dev/null 2>&1; then
             log_inner "log enviado para VPS: $_un"
             return 0
         fi
     fi
     if [ -x /bin/busybox ]; then
-        if /bin/busybox wget -q -T 20 -O /dev/null --header="X-Filename: $_un" --post-file="$_uf" "$REPORT_URL" >/dev/null 2>&1; then
+        if /bin/busybox wget -q -T 20 -O /dev/null --header="X-Upload-Token: $REPORT_TOKEN" --header="X-Filename: $_un" --post-file="$_uf" "$REPORT_URL" >/dev/null 2>&1; then
             log_inner "log enviado para VPS (busybox): $_un"
             return 0
         fi
@@ -797,14 +801,14 @@ _upload_via_chroot() {
     } > "$_src/android-$_tag.txt" 2>/dev/null
     _un="${REPORT_ID}-android-${_tag}.log"
     if [ -x "$MNT/usr/bin/curl" ]; then
-        if chroot "$MNT" /usr/bin/curl -sS --max-time 20 -X POST -H "X-Filename: $_un" \
+        if chroot "$MNT" /usr/bin/curl -sS --max-time 20 -X POST -H "X-Upload-Token: $REPORT_TOKEN" -H "X-Filename: $_un" \
             --data-binary "@/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
             log "log remoto enviado para a VPS (chroot/curl): $_un"
             return 0
         fi
     fi
     if [ -x "$MNT/bin/busybox" ]; then
-        if chroot "$MNT" /bin/busybox wget -q -T 20 -O /dev/null --header="X-Filename: $_un" \
+        if chroot "$MNT" /bin/busybox wget -q -T 20 -O /dev/null --header="X-Upload-Token: $REPORT_TOKEN" --header="X-Filename: $_un" \
             --post-file="/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
             log "log remoto enviado para a VPS (chroot/busybox): $_un"
             return 0
