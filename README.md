@@ -88,6 +88,12 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.17
+
+- Wi-Fi: libera mais serviços Android (wificond/wifi), derruba wlan0 antes do chroot, NM gerencia wlan0, firmware MediaTek/non-free no prepare_rootfs.
+- Áudio: libera audioserver/media, runtime dir e pulseaudio como daemon.
+- Fluidez: renderer gles2 (GPU) primeiro, direct scanout habilitado.
+
 ## Novidades da v1.1.16
 
 - Rebrand: app e repositório renomeados para PhantomBOOT; codinome Phantom.
