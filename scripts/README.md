@@ -74,6 +74,7 @@ Ordem do fluxo:
     - inicia `SEATD_VTBOUND=0 seatd -u user -g video` (Android não tem VTs; socket fixo `/run/seatd.sock`); espera até 5 s pelo socket; `chown user:video`, `chmod 0660`. Se falhar, envia relatório `seatd-falhou` e sai.
     - inicia `systemd-udevd --daemon` (procura em PATH, `/lib/systemd/systemd-udevd`, `/usr/lib/systemd/systemd-udevd`), espera `/run/udev/control`, escreve a regra `SUBSYSTEM=="input", KERNEL=="event*", GROUP="1004", MODE="0660"` (grupo 1004 é o `input` do Android — não quebrar o toque do Android depois), roda `udevadm trigger --subsystem-match=input --action=add` e `udevadm settle --timeout=4`. O libinput só enxerga `/dev/input/event*` com o banco `/run/udev/data` (`ID_INPUT*`).
     - **Fallback do udev (v1.1.9)**: se `/run/udev/data/c13:*` continuar vazio, `seed_udev_db` usa `udevadm test-builtin input_id /sys/class/input/eventN` (ou heurística por capacidades) para gravar o banco manualmente com `ID_INPUT*` e `ID_SEAT=seat0`; depois confere `udevadm info -q property` e, se o `user` não consegue ler/escrever o evento, aplica `chmod 0666` (o dono/modo original é salvo em `$RUN_DIR/input_modes` e restaurado pelo `exit_phosh.sh`).
+    - **D-Bus do sistema (v1.1.10)**: o socket `/run/dbus/system_bus_socket` fica na imagem persistente e pode sobrar de uma sessão anterior sem daemon. O script testa o bus com `dbus-send --system ... org.freedesktop.DBus.GetId`; se não responder, remove socket/pid velhos, encerra um `dbus-daemon` antigo (pid em `/run/dbus/pid`) e inicia um novo. Só aceita o bus se o teste passar.
     - **Tela sempre ligada (v1.1.9)**: `_prepare_user_settings` roda `gsettings` como `user` (`dbus-run-session`) para `idle-delay=0`, `lock-enabled=false`, `idle-activation-enabled=false`, `idle-dim=false`, `sleep-inactive-ac-timeout=0`.
     - `run_session <renderer>`:
       - `su -s /bin/bash user -c '...'` com `HOME=/home/user`, `XDG_RUNTIME_DIR=/run/user/1000`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Phosh:GNOME`, `LIBSEAT_BACKEND=seatd`, `WLR_BACKENDS=drm,libinput`, `WLR_DRM_DEVICES=/dev/dri/card0`, `WLR_RENDERER=<renderer>`, `WLR_LIBINPUT_NO_DEVICES=1`, `WLR_RENDERER_ALLOW_SOFTWARE=1`.
@@ -158,6 +159,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.7: inicia o D-Bus do sistema (`dbus-daemon --system`) no chroot antes do `phosh-session`; corrige o aborto do `gnome-session` por falta de system bus.
 - v1.1.8: tela cheia de log no boot (mostrada pelo app antes do Phosh assumir o DRM); atualização do app com `pm install` desanexado e progresso em %/MB.
 - v1.1.9: banco udev semeado manualmente quando o udevd do chroot não gera `/run/udev/data` (corrige o Phosh sem toque); libera acesso do user a `/dev/input/event*` com restauração no exit; `idle-delay=0` e bloqueio/suspensão desligados; diagnóstico de input no relatório.
+- v1.1.10: verifica se o D-Bus do sistema responde antes de aceitar o socket existente; limpa socket/pid velhos em `/run/dbus` e reinicia o `dbus-daemon --system` (corrige o aborto do `gnome-session` no segundo boot).
 
 ## Como testar/validar aqui
 
