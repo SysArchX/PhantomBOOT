@@ -793,24 +793,28 @@ fi
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
 mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
-# Desbloqueia rfkill (se existir) e garante a interface wlan0 ativa.
+# Detecta a interface Wi-Fi (wlan0 ou outro nome).
+WLAN_IF="$(ls /sys/class/net 2>/dev/null | grep -E '^(wlan|wl)' | head -1)"
+[ -n "$WLAN_IF" ] || WLAN_IF="wlan0"
+log_inner "interface Wi-Fi detectada: $WLAN_IF"
+# Desbloqueia rfkill (se existir) e garante a interface ativa.
 if command -v rfkill >/dev/null 2>&1; then
     rfkill unblock wifi 2>/dev/null || true
     rfkill unblock all 2>/dev/null || true
 fi
 if command -v ip >/dev/null 2>&1; then
-    ip link set wlan0 down 2>/dev/null || true
+    ip link set "$WLAN_IF" down 2>/dev/null || true
     sleep 0.2
-    ip link set wlan0 up 2>/dev/null || true
+    ip link set "$WLAN_IF" up 2>/dev/null || true
 fi
-# Garante que o NetworkManager gerencie a wlan0 (nao a ignore por regra udev).
+# Garante que o NetworkManager gerencie a interface Wi-Fi.
 mkdir -p /etc/NetworkManager/conf.d 2>/dev/null || true
-cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<'NMCONF'
+cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<NMCONF
 [main]
 plugins=keyfile
 [device]
 wifi.scan-rand-mac-address=no
-match-device=interface-name:wlan0
+match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
 if [ -x /usr/sbin/wpa_supplicant ]; then
@@ -822,6 +826,8 @@ fi
 if [ -x /usr/sbin/NetworkManager ]; then
     /usr/sbin/NetworkManager --no-daemon >/var/log/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!)"
+    # Forca gerenciamento da interface Wi-Fi.
+    ( sleep 2; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true ) &
 else
     log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
@@ -837,11 +843,32 @@ if command -v pulseaudio >/dev/null 2>&1; then
     su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 --daemonize=yes' >/var/log/pulse.log 2>&1 || true
     sleep 0.5
     log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
+    # Define saida padrao para o alto-falante.
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _s=$(pactl list sinks short 2>/dev/null | head -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
 else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
 fi
 
 # Evita o console/blanking do kernel desligar o display de forma irrecuperavel.
+# USB tethering (internet via cabo do notebook): configura usb0/usb1 por DHCP.
+(
+    while :; do
+        for _u in usb0 usb1 enp0s20u1; do
+            if [ -d "/sys/class/net/$_u" ]; then
+                ip link set "$_u" up 2>/dev/null || true
+                if ! ip addr show "$_u" 2>/dev/null | grep -q 'inet '; then
+                    if command -v dhclient >/dev/null 2>&1; then
+                        dhclient -v "$_u" >/var/log/usb-dhcp.log 2>&1 &
+                    elif command -v udhcpc >/dev/null 2>&1; then
+                        udhcpc -i "$_u" -b >/var/log/usb-dhcp.log 2>&1 &
+                    fi
+                fi
+            fi
+        done
+        sleep 10
+    done
+) &
+
 if command -v setterm >/dev/null 2>&1; then
     setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
 fi
@@ -871,7 +898,7 @@ _prepare_user_settings() {
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing
                 gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothing
                 gsettings set org.gnome.desktop.lockdown disable-lock-screen true
-                gsettings set org.gnome.desktop.interface enable-animations false
+                gsettings set org.gnome.desktop.interface enable-animations true
             "
         ' > /var/log/phosh-user-settings.log 2>&1 || true
         sleep 1
@@ -1007,8 +1034,23 @@ _start_watchdog() {
         fi
         rmdir "$_lock" 2>/dev/null || true
     }
+    # So monitora dispositivos com KEY_POWER (bit 116), evitando ler o touchscreen.
+    _cap_has_powerkey() {
+        _cf="$1"
+        [ -r "$_cf" ] || return 1
+        set -- $(cat "$_cf" 2>/dev/null)
+        [ $# -ge 4 ] || return 1
+        eval "_w=\${4}"
+        _v=$(( 16#$_w ))
+        [ $(( (_v >> 20) & 1 )) -eq 1 ] && return 0
+        return 1
+    }
     for _dev in /dev/input/event*; do
         [ -c "$_dev" ] || continue
+        _evname="${_dev##*/}"
+        if ! _cap_has_powerkey "/sys/class/input/$_evname/device/capabilities/key"; then
+            continue
+        fi
         (
             while :; do
                 set -- $(dd if="$_dev" bs=24 count=1 2>/dev/null | od -An -tx1 -v)
