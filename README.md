@@ -95,6 +95,14 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
 
+## Novidades da v1.1.28
+
+- Power: toggle de tela mais robusto (retry, modo explicito), watcher não morre em leitura curta.
+- Retorno ao Android: segurar Volume+ e Volume- por 3 segundos.
+- Áudio: UCM MT6789/MT6366 para alto-falante; firmware Android bind-mounted.
+- Wi-Fi: firmware/vendor bind-mounted no chroot.
+- Artefatos: base pixman + GSK_RENDERER=cairo.
+
 ## Novidades da v1.1.17
 
 - Wi-Fi: libera mais serviços Android (wificond/wifi), derruba wlan0 antes do chroot, NM gerencia wlan0, firmware MediaTek/non-free no prepare_rootfs.
