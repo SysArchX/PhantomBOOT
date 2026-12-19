@@ -25,7 +25,6 @@ EXIT_SCRIPT="$SCRIPT_DIR/exit_phosh.sh"
 
 KEY_VOLUMEUP=115
 KEY_VOLUMEDOWN=114
-KEY_POWER=116
 HOLD_SECONDS=5
 
 log() { printf '[%s] [panic] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
@@ -106,27 +105,6 @@ watch_device() {
                     continue
                 fi
                 ;;
-            "$KEY_POWER")
-                # Liga/desliga a tela (backlight) sem suspender o sistema.
-                if [ "$_value" -eq 1 ]; then
-                    _cur="$(cat "$RUN_DIR/backlight.state" 2>/dev/null || echo 1)"
-                    if [ "$_cur" = "1" ]; then
-                        echo 0 > "$RUN_DIR/backlight.state" 2>/dev/null || true
-                        for _b in /sys/class/backlight/*; do
-                            [ -d "$_b" ] || continue
-                            echo 0 > "$_b/brightness" 2>/dev/null || true
-                        done
-                    else
-                        echo 1 > "$RUN_DIR/backlight.state" 2>/dev/null || true
-                        for _b in /sys/class/backlight/*; do
-                            [ -d "$_b" ] || continue
-                            _max="$(cat "$_b/max_brightness" 2>/dev/null || echo 0)"
-                            [ "$_max" -gt 0 ] && echo "$_max" > "$_b/brightness" 2>/dev/null || true
-                        done
-                    fi
-                fi
-                continue
-                ;;
             *)
                 continue
                 ;;
@@ -171,8 +149,6 @@ _cap_has_volkey() {
     _v=$(( 16#$_w ))
     [ $(( (_v >> 18) & 1 )) -eq 1 ] && return 0
     [ $(( (_v >> 19) & 1 )) -eq 1 ] && return 0
-    # bit 116 (KEY_POWER) = bit 20 da 4a palavra.
-    [ $(( (_v >> 20) & 1 )) -eq 1 ] && return 0
     return 1
 }
 
