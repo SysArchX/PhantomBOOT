@@ -86,6 +86,11 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
 
+## Correções da v1.1.3
+
+- Remove a varredura de `/proc/*/fd` do diagnóstico (ela ficava bloqueada em alguns processos do Android, travando o script antes de parar a tela). O diagnóstico agora usa só leitura direta de propriedades, `/dev/dri` e `/sys/class/drm`.
+- `exit.lock` de processo morto é removido na hora, sem esperar 20 s.
+
 ## Correções da v1.1.2
 
 - O redirecionamento `>> /var/log/phosh-session.log` estava dentro do `su user`, que não pode escrever em `/var/log`. Resultado: `Permission denied` e o `phosh-session` nunca executava. Agora o redirecionamento é feito pelo root, fora do `su`.
