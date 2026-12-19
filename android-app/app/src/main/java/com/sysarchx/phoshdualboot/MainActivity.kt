@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,11 +107,60 @@ private fun PhoshApp() {
     var importError by remember { mutableStateOf<String?>(null) }
     var importSuccess by remember { mutableStateOf<String?>(null) }
 
+    val version = remember { Updater.currentVersion(context) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateChecked by remember { mutableStateOf(false) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(-1) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateDone by remember { mutableStateOf<String?>(null) }
+
     val refresh = rememberStatusRefresh(context, phase, importing, { status = it }, { phase = it })
+
+    fun checkUpdate(openIfFound: Boolean) {
+        if (updateChecking) return
+        updateChecking = true
+        scope.launch {
+            val info = withContext(Dispatchers.IO) { Updater.check(context) }
+            updateInfo = info
+            updateChecked = true
+            updateChecking = false
+            if (info != null && openIfFound) {
+                updateDone = null
+                updateProgress = -1
+                showUpdate = true
+            }
+        }
+    }
+
+    fun runUpdate() {
+        val info = updateInfo ?: return
+        updateBusy = true
+        updateProgress = 0
+        updateDone = null
+        scope.launch {
+            val file = withContext(Dispatchers.IO) {
+                Updater.download(context, info) { pct ->
+                    scope.launch(Dispatchers.Main) { updateProgress = pct }
+                }
+            }
+            if (file == null) {
+                updateBusy = false
+                updateDone = "Falha ao baixar o APK. Tente novamente."
+                return@launch
+            }
+            updateProgress = 100
+            val (ok, msg) = withContext(Dispatchers.IO) { Updater.installAsRoot(file) }
+            updateBusy = false
+            updateDone = if (ok) "Atualização instalada. Abra o app novamente." else "Falha ao instalar: $msg"
+        }
+    }
 
     LaunchedEffect(Unit) {
         refresh(true)
         withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
+        checkUpdate(false)
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -191,7 +241,7 @@ private fun PhoshApp() {
             Spacer(Modifier.height(6.dp))
             Text("Linux Phosh nativo no Android", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Text("by SysArchX", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+            Text("by SysArchX · v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
 
             Spacer(Modifier.height(28.dp))
             SectionLabel("Status")
@@ -283,6 +333,18 @@ private fun PhoshApp() {
                     showLog = true
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            ActionCard(
+                Icons.Rounded.Update,
+                "Verificar atualização",
+                when {
+                    updateChecking -> "Verificando…"
+                    updateInfo != null -> "Nova versão v${updateInfo?.version} disponível"
+                    updateChecked -> "Versão $version é a mais recente"
+                    else -> "Versão $version · toque para verificar"
+                },
+                phase != Phase.LAUNCHING && !importing,
+            ) { checkUpdate(true) }
 
             Spacer(Modifier.height(24.dp))
             EmergencyHint()
@@ -366,6 +428,65 @@ private fun PhoshApp() {
                     }
                 },
                 confirmButton = { TextButton(onClick = { showLog = false }) { Text("Fechar") } },
+            )
+        }
+
+        if (showUpdate) {
+            val info = updateInfo
+            AlertDialog(
+                onDismissRequest = { if (!updateBusy) showUpdate = false },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text(if (info != null) "Atualizar para v${info.version}" else "Atualização", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column {
+                        Text("Versão atual: $version", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (info != null && info.notes.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                                Text(info.notes.take(1500), fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                        if (info != null && info.size > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Tamanho: ${formatBytes(info.size)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (updateBusy) {
+                            Spacer(Modifier.height(14.dp))
+                            LinearProgressIndicator(
+                                progress = { if (updateProgress in 0..100) updateProgress / 100f else 0f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (updateProgress >= 100) "Instalando…" else "Baixando… ${updateProgress.coerceAtLeast(0)}%",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        updateDone?.let {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                it,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                color = if (it.startsWith("Falha")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (updateDone == null) {
+                        Button(onClick = { runUpdate() }, enabled = info != null && !updateBusy, shape = RoundedCornerShape(20.dp)) {
+                            Text(if (updateBusy) "Atualizando…" else "Baixar e instalar")
+                        }
+                    } else {
+                        TextButton(onClick = { showUpdate = false }) { Text("Fechar") }
+                    }
+                },
+                dismissButton = {
+                    if (!updateBusy) TextButton(onClick = { showUpdate = false }) { Text("Depois") }
+                },
             )
         }
 
