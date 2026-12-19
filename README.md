@@ -74,6 +74,27 @@ Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário te
 
 O log do boot fica em `/data/local/linux/boot.log`. O app exibe as últimas linhas em **Ver log**.
 
+Logs da sessão (seatd, phosh-session, tentativa gles2/pixman) ficam em `/data/local/linux/run/`.
+
+## Log remoto (VPS)
+
+A partir da v1.1.0, o app envia o log para a VPS automaticamente:
+
+- antes de trocar a tela, a cada mudança de log durante a sessão e ao terminar;
+- na próxima abertura do app, se o último log ainda não foi enviado (ex.: reboot forçado);
+- o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
+
+Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
+
+## Correções da v1.1.0
+
+- `phosh-session` usa `systemd-cat` quando o binário existe; no chroot não há journald e o `systemd-cat` falhava com `Failed to create stream fd`, então o `phoc` nunca iniciava. O `enter_phosh.sh` agora instala um substituto em `/usr/local/bin/systemd-cat` que executa o comando direto.
+- `WLR_BACKENDS` agora é `drm,libinput` (antes era só `drm`, deixando toque e teclado sem entrada).
+- `WLR_RENDERER_ALLOW_SOFTWARE=1` e nova tentativa com `WLR_RENDERER=pixman` se o GLES2 falhar rápido.
+- Diagnóstico de `/dev/dri`, `/dev/input`, SELinux e processos com DRM aberto é gravado no boot log.
+- `exit_phosh.sh` tenta reiniciar o Android duas vezes e faz reboot de emergência se `surfaceflinger`/`zygote` não voltarem.
+- Watchdog de início: se o compositor não criar o socket Wayland em 45 s (`PHOSH_START_TIMEOUT`), a sessão é abortada e o Android é restaurado sozinho.
+
 ## Compilação exata
 
 ```bash

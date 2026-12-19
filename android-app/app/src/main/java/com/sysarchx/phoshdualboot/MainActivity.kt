@@ -108,7 +108,10 @@ private fun PhoshApp() {
 
     val refresh = rememberStatusRefresh(context, phase, importing, { status = it }, { phase = it })
 
-    LaunchedEffect(Unit) { refresh(true) }
+    LaunchedEffect(Unit) {
+        refresh(true)
+        withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -309,6 +312,7 @@ private fun PhoshApp() {
                             launchError = null
                             launchLog = ""
                             phase = Phase.LAUNCHING
+                            LogReporter.start(context)
                             scope.launch {
                                 val (ok, msg) = withContext(Dispatchers.IO) {
                                     val result = RootManager.launchDualBoot()

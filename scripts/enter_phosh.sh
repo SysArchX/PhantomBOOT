@@ -18,6 +18,14 @@ MNT="${PHOSH_MNT:-$BASE/mnt}"
 RUN_DIR="$BASE/run"
 LOCK_DIR="$BASE/.phoshdualboot.lock"
 
+# Log remoto: a VPS recebe POST/PUT em REPORT_URL (arquivo salvo em uploads/).
+REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
+export PHOSH_REPORT_URL="$REPORT_URL"
+_MODEL_SAFE="$(getprop ro.product.model 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')"
+[ -n "$_MODEL_SAFE" ] || _MODEL_SAFE="device"
+REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-${_MODEL_SAFE}-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo boot)}"
+export PHOSH_REPORT_ID="$REPORT_ID"
+
 case "$0" in
     */*) SCRIPT_DIR="${0%/*}" ;;
     *)   SCRIPT_DIR="." ;;
@@ -263,6 +271,41 @@ if ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin
 fi
 log "rootfs validado"
 
+# Diagnostico do aparelho e do acesso ao hardware (enviado no relatorio remoto).
+{
+    echo "model=$(getprop ro.product.model 2>/dev/null)"
+    echo "device=$(getprop ro.product.device 2>/dev/null)"
+    echo "android=$(getprop ro.build.version.release 2>/dev/null) sdk=$(getprop ro.build.version.sdk 2>/dev/null)"
+    echo "hardware=$(getprop ro.hardware 2>/dev/null) board=$(getprop ro.product.board 2>/dev/null)"
+    echo "selinux=$(getenforce 2>/dev/null || echo '?')"
+    echo "report_id=$REPORT_ID"
+    echo "unshare_bin=$(command -v busybox 2>/dev/null || command -v unshare 2>/dev/null || echo nenhum)"
+    echo "---- /dev/dri ----"
+    ls -l /dev/dri 2>&1 || true
+    echo "---- /dev/input ----"
+    ls -l /dev/input/event* 2>&1 | head -20 || true
+    echo "---- teste leitura DRM/input (root) ----"
+    dd if=/dev/dri/card0 of=/dev/null bs=1 count=0 2>&1 || true
+    for _e in /dev/input/event0 /dev/input/event1; do
+        [ -e "$_e" ] && { dd if="$_e" of=/dev/null bs=24 count=0 2>&1 || true; }
+    done
+    echo "---- detalhes DRM (card0) ----"
+    cat /sys/class/drm/card0/device/uevent 2>/dev/null | head -10 || true
+    for _c in /sys/class/drm/card0-*/status; do
+        [ -f "$_c" ] && echo "$_c: $(cat "$_c" 2>/dev/null)"
+    done
+    echo "---- processos com /dev/dri aberto (antes de parar Android) ----"
+    for _p in /proc/[0-9]*; do
+        [ -d "$_p/fd" ] || continue
+        for _fd in "$_p"/fd/*; do
+            [ -e "$_fd" ] || continue
+            _t="$(readlink "$_fd" 2>/dev/null || true)"
+            case "$_t" in /dev/dri/*) echo "pid=${_p#/proc/} exe=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null | cut -c1-80) fd=$_t"; break;; esac
+        done
+    done
+} > "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
+while IFS= read -r _l; do log "diag: $_l"; done < "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
+
 # Compartilha a pasta de downloads do Android sem gastar espaco extra.
 if [ -d /sdcard/Download ]; then
     mkdir -p "$MNT/home/user" 2>/dev/null || true
@@ -376,7 +419,7 @@ log "watchdog pid=$WATCHDOG_PID (segure Volume+ e Volume- por 5s para voltar ao 
 # ---------------------------------------------------------------------------
 # Sessao grafica: namespace de PID + chroot + seatd + dbus + phosh-session
 # ---------------------------------------------------------------------------
-log "iniciando sessao Phosh (WLR_BACKENDS=drm, WLR_DRM_DEVICES=/dev/dri/card0)"
+log "iniciando sessao Phosh (WLR_BACKENDS=drm,libinput, WLR_DRM_DEVICES=/dev/dri/card0)"
 
 # Sinal de vida durante a troca (evita "tela preta misteriosa")
 if command -v cmd >/dev/null 2>&1; then
@@ -391,19 +434,95 @@ export LANG=C.UTF-8
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
+REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
+REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
+REPORT_DIR=/tmp/phosh-report
+mkdir -p "$REPORT_DIR" /var/log /run
+
+upload_file() {
+    _uf="$1"; _un="$2"
+    [ -s "$_uf" ] || return 0
+    if command -v curl >/dev/null 2>&1; then
+        if curl -sS --max-time 20 -X POST -H "X-Filename: $_un" --data-binary "@$_uf" "$REPORT_URL" >/dev/null 2>&1; then
+            log_inner "log enviado para VPS: $_un"
+            return 0
+        fi
+    fi
+    if [ -x /bin/busybox ]; then
+        if /bin/busybox wget -q -T 20 -O /dev/null --header="X-Filename: $_un" --post-file="$_uf" "$REPORT_URL" >/dev/null 2>&1; then
+            log_inner "log enviado para VPS (busybox): $_un"
+            return 0
+        fi
+    fi
+    log_inner "aviso: falha ao enviar log para VPS: $_un"
+    return 1
+}
+
+send_report() {
+    _tag="$1"
+    {
+        echo "===== PhoshDualBoot report ($_tag) ====="
+        echo "date=$(date 2>/dev/null)"
+        echo "pidns=${PHOSH_IN_PIDNS:-0} backends=${WLR_BACKENDS:-} renderer=${WLR_RENDERER:-auto}"
+        echo "---- phosh-diag (Android) ----"
+        cat /tmp/phosh-diag.txt 2>/dev/null || echo '(sem phosh-diag)'
+        echo "---- processos no chroot ----"
+        ps 2>/dev/null | head -40
+        echo "---- seatd.log ----"
+        tail -120 /var/log/seatd.log 2>/dev/null
+        echo "---- phosh-session.log ----"
+        tail -200 /var/log/phosh-session.log 2>/dev/null
+        for _f in /var/log/phosh-session.*.log /var/log/phoc*.log; do
+            [ -f "$_f" ] || continue
+            echo "---- $_f ----"
+            tail -200 "$_f" 2>/dev/null
+        done
+        echo "---- dmesg (tail) ----"
+        dmesg 2>/dev/null | tail -80 || true
+    } > "$REPORT_DIR/report-$_tag.txt" 2>/dev/null
+    upload_file "$REPORT_DIR/report-$_tag.txt" "${REPORT_ID}-${_tag}.log"
+}
+
+# CORRECAO: dentro do chroot nao existe journald. O phosh-session detecta
+# /usr/bin/systemd-cat e tenta executar "systemd-cat -t phoc phoc ..."; o
+# systemd-cat falha com "Failed to create stream fd" e o phoc NUNCA inicia.
+# O wrapper em /usr/local/bin (primeiro no PATH) apenas executa o comando.
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/systemd-cat <<'EOF_SC'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -t|--identifier|-p|--priority|--stderr-priority|--namespace) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || exec cat
+exec "$@"
+EOF_SC
+chmod 0755 /usr/local/bin/systemd-cat
+log_inner "systemd-cat resolvido para: $(command -v systemd-cat 2>/dev/null || echo nenhum)"
+
 # Quando nao ha --mount-proc, garante /proc util dentro do PID namespace.
-if ! grep -q ' /proc proc ' /proc/mounts 2>/dev/null; then
-    mount -t proc proc /proc 2>/dev/null || true
+if [ "${PHOSH_IN_PIDNS:-0}" = "1" ]; then
+    if ! grep -q ' /proc proc ' /proc/mounts 2>/dev/null; then
+        mount -t proc proc /proc 2>/dev/null || true
+    fi
 fi
 
+log_inner "dev/dri visivel no chroot: $(ls /dev/dri 2>&1 | tr '\n' ' ')"
+log_inner "dev/input visivel no chroot: $(ls /dev/input/event* 2>/dev/null | wc -l) evento(s)"
 mkdir -p /run/user/1000 /run
 chown 1000:1000 /run/user/1000
 chmod 0700 /run/user/1000
 rm -f /run/seatd.sock /run/seatd.sock.lock
+# Remove sockets antigos persistidos na imagem (o /run da imagem fica no disco).
+rm -f /run/user/1000/wayland-* /run/user/1000/.wayland-* 2>/dev/null || true
 
 SEATD_BIN="$(command -v seatd 2>/dev/null || true)"
 if [ -z "$SEATD_BIN" ]; then
-    echo "[chroot] ERRO: seatd nao instalado na imagem" >&2
+    log_inner "ERRO: seatd nao instalado na imagem"
+    send_report "sem-seatd"
     exit 1
 fi
 
@@ -428,6 +547,7 @@ done
 if [ ! -S /run/seatd.sock ]; then
     log_inner "ERRO: seatd nao criou /run/seatd.sock"
     cat /var/log/seatd.log 2>/dev/null || true
+    send_report "seatd-falhou"
     kill "$SEATD_PID" 2>/dev/null || true
     wait "$SEATD_PID" 2>/dev/null || true
     exit 1
@@ -438,34 +558,117 @@ chown user:video /run/seatd.sock 2>/dev/null || true
 chmod 0660 /run/seatd.sock 2>/dev/null || true
 log_inner "seatd pronto em /run/seatd.sock"
 
-# Captura logs da sessao para diagnostico
-mkdir -p /var/log /run
-touch /var/log/phosh-session.log /var/log/seatd.log
+run_session() {
+    _renderer="$1"
+    if [ "$_renderer" = "gles2" ]; then
+        _slog=/var/log/phosh-session.log
+    else
+        _slog="/var/log/phosh-session.$_renderer.log"
+    fi
+    : > "$_slog"
+    log_inner "iniciando phosh-session (WLR_RENDERER=$_renderer WLR_BACKENDS=drm,libinput)"
+    su -s /bin/bash user -c '
+        export HOME=/home/user
+        export USER=user
+        export LOGNAME=user
+        export XDG_RUNTIME_DIR=/run/user/1000
+        export XDG_SESSION_TYPE=wayland
+        export XDG_CURRENT_DESKTOP=Phosh:GNOME
+        export LIBSEAT_BACKEND=seatd
+        export WLR_BACKENDS=drm,libinput
+        export WLR_DRM_DEVICES=/dev/dri/card0
+        export WLR_RENDERER='"$_renderer"'
+        export WLR_RENDERER_ALLOW_SOFTWARE=1
+        export NO_AT_BRIDGE=1
+        export QT_QPA_PLATFORM=wayland
+        export SDL_VIDEODRIVER=wayland
+        export MOZ_ENABLE_WAYLAND=1
+        export WLR_LIBINPUT_NO_DEVICES=0
+        exec dbus-run-session -- phosh-session >> '"$_slog"' 2>&1
+    '
+    return $?
+}
 
-su -s /bin/bash user -c '
-export HOME=/home/user
-export USER=user
-export LOGNAME=user
-export XDG_RUNTIME_DIR=/run/user/1000
-export XDG_SESSION_TYPE=wayland
-export XDG_CURRENT_DESKTOP=Phosh:GNOME
-export LIBSEAT_BACKEND=seatd
-export WLR_BACKENDS=drm
-export WLR_DRM_DEVICES=/dev/dri/card0
-export NO_AT_BRIDGE=1
-export QT_QPA_PLATFORM=wayland
-export SDL_VIDEODRIVER=wayland
-export MOZ_ENABLE_WAYLAND=1
-# ajuda em alguns dispositivos/ambientes sem /dev/tty
-export WLR_LIBINPUT_NO_DEVICES=0
-exec dbus-run-session -- phosh-session > /var/log/phosh-session.log 2>&1
-'
+# Encerra os processos do usuario 'user' (sessao Phosh) para destravar o su.
+_kill_user_procs() {
+    for _d in /proc/[0-9]*; do
+        [ -d "$_d" ] || continue
+        _p="${_d#/proc/}"
+        [ "$_p" = "$$" ] && continue
+        _u="$(awk '/^Uid:/{print $2}' "$_d/status" 2>/dev/null || true)"
+        if [ "$_u" = "1000" ]; then
+            kill -TERM "$_p" 2>/dev/null || true
+        fi
+    done
+    sleep 1
+    for _d in /proc/[0-9]*; do
+        [ -d "$_d" ] || continue
+        _p="${_d#/proc/}"
+        _u="$(awk '/^Uid:/{print $2}' "$_d/status" 2>/dev/null || true)"
+        if [ "$_u" = "1000" ]; then
+            kill -KILL "$_p" 2>/dev/null || true
+        fi
+    done
+}
+
+# Se o compositor nao criar o socket Wayland em PHOSH_START_TIMEOUT segundos,
+# aborta a sessao: o script termina e o Android e restaurado sozinho.
+_start_watchdog() {
+    rm -f /tmp/phosh-timeout
+    (
+        _w=0
+        _lim="${PHOSH_START_TIMEOUT:-45}"
+        while [ "$_w" -lt "$_lim" ]; do
+            if ls /run/user/1000/wayland-* >/dev/null 2>&1; then
+                exit 0
+            fi
+            if [ ! -S /run/seatd.sock ]; then
+                exit 0
+            fi
+            sleep 1
+            _w=$((_w + 1))
+        done
+        if ! ls /run/user/1000/wayland-* >/dev/null 2>&1; then
+            : > /tmp/phosh-timeout
+            log_inner "ERRO: Phosh nao iniciou em ${_lim}s (sem socket Wayland). Abortando e restaurando o Android."
+            send_report "timeout-start"
+            _kill_user_procs
+        fi
+    ) &
+    SESSION_WATCHDOG_PID=$!
+}
+
+_start=$(date +%s 2>/dev/null || echo 0)
+_start_watchdog
+run_session gles2
 SESSION_RC=$?
-log_inner "phosh-session terminou (rc=$SESSION_RC)"
+kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
+wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
+_end=$(date +%s 2>/dev/null || echo 0)
+log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC, $((_end - _start))s)"
+tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
+send_report "gles2"
+
+if [ -f /tmp/phosh-timeout ]; then
+    log_inner "watchdog de inicio disparou; nao vou tentar pixman"
+else
+    # Se o GLES2 falhou rapido (sem render node/EGL), tenta o renderer pixman.
+    if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
+        log_inner "tentando novamente com renderer pixman (software)"
+        _start_watchdog
+        run_session pixman
+        SESSION_RC=$?
+        kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
+        wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
+        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
+        send_report "pixman"
+    fi
+fi
+
 log_inner "--- seatd.log (tail) ---"
 tail -60 /var/log/seatd.log 2>/dev/null || true
-log_inner "--- phosh-session.log (tail) ---"
-tail -120 /var/log/phosh-session.log 2>/dev/null || true
+send_report "final"
 
 kill "$SEATD_PID" 2>/dev/null || true
 wait "$SEATD_PID" 2>/dev/null || true
@@ -507,35 +710,81 @@ log "unshare selecionado: ${UNSHARE_PREFIX:-nenhum}; modo=$_unshare_mode"
 
 case "$_unshare_mode" in
     pid-fork-mountproc)
-        $UNSHARE_PREFIX --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-fork)
-        $UNSHARE_PREFIX --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-fork-short)
-        $UNSHARE_PREFIX -p -f chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX -p -f chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid)
-        $UNSHARE_PREFIX --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-short)
-        $UNSHARE_PREFIX -p chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX -p chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     none)
         log "aviso: unshare indisponivel/incompativel; iniciando sem PID namespace"
-        chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=0 chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
 esac
 # Copia logs para fora do chroot (facil de coletar pelo diag)
 mkdir -p "$RUN_DIR" 2>/dev/null || true
-cp -f "$MNT/var/log/seatd.log" "$RUN_DIR/seatd.log" 2>/dev/null || true
-cp -f "$MNT/var/log/phosh-session.log" "$RUN_DIR/phosh-session.log" 2>/dev/null || true
+for _lf in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-session.last.log; do
+    [ -f "$MNT/var/log/$_lf" ] && cp -f "$MNT/var/log/$_lf" "$RUN_DIR/$_lf" 2>/dev/null || true
+done
+# Copia o log mais recente da sessao para phosh-session.log (compatibilidade)
+if [ -s "$MNT/var/log/phosh-session.pixman.log" ] && [ ! -s "$MNT/var/log/phosh-session.log" ]; then
+    cp -f "$MNT/var/log/phosh-session.pixman.log" "$RUN_DIR/phosh-session.log" 2>/dev/null || true
+fi
+
+# Envia o log completo para a VPS de dentro do chroot (funciona mesmo se o
+# processo do app Android nao estiver mais vivo).
+_upload_via_chroot() {
+    _tag="$1"
+    _src="$MNT/tmp/phosh-report"
+    mkdir -p "$_src" 2>/dev/null || return 0
+    {
+        echo "===== PhoshDualBoot Android report ($_tag) ====="
+        echo "date=$(date 2>/dev/null)"
+        echo "report_id=$REPORT_ID"
+        echo "session_rc=${SESSION_RC:-?}"
+        echo "---- phosh-diag ----"
+        cat "$MNT/tmp/phosh-diag.txt" 2>/dev/null || echo '(sem phosh-diag)'
+        echo "---- boot.log (tail) ----"
+        tail -n 500 "$BASE/boot.log" 2>/dev/null || true
+        for _f in "$RUN_DIR"/*.log; do
+            [ -f "$_f" ] || continue
+            echo "---- $_f ----"
+            tail -n 250 "$_f" 2>/dev/null || true
+        done
+    } > "$_src/android-$_tag.txt" 2>/dev/null
+    _un="${REPORT_ID}-android-${_tag}.log"
+    if [ -x "$MNT/usr/bin/curl" ]; then
+        if chroot "$MNT" /usr/bin/curl -sS --max-time 20 -X POST -H "X-Filename: $_un" \
+            --data-binary "@/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
+            log "log remoto enviado para a VPS (chroot/curl): $_un"
+            return 0
+        fi
+    fi
+    if [ -x "$MNT/bin/busybox" ]; then
+        if chroot "$MNT" /bin/busybox wget -q -T 20 -O /dev/null --header="X-Filename: $_un" \
+            --post-file="/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
+            log "log remoto enviado para a VPS (chroot/busybox): $_un"
+            return 0
+        fi
+    fi
+    log "aviso: envio remoto pelo chroot falhou (o app tambem envia o log)"
+    return 1
+}
+_upload_via_chroot "session-end"
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"

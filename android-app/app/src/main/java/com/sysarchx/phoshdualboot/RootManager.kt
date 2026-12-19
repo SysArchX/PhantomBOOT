@@ -384,4 +384,29 @@ object RootManager {
         val safe = lines.coerceIn(1, 200)
         return Shell.cmd("tail -n $safe ${q(LOG_PATH)} 2>/dev/null || true").exec().getOut()
     }
+
+    /** Relatorio completo para diagnostico remoto (boot.log + logs da sessao + dmesg). */
+    fun collectReport(): String {
+        val cmd = buildString {
+            append("echo '===== boot.log ====='\n")
+            append("tail -n 400 ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
+            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log; do\n")
+            append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; tail -n 250 ${q(RUN_DIR)}/\$f; fi\n")
+            append("done\n")
+            append("echo '===== dmesg ====='\n")
+            append("dmesg 2>/dev/null | tail -n 100 || true\n")
+        }
+        return Shell.cmd(cmd).exec().getOut().joinToString("\n")
+    }
+
+    /** true enquanto o enter_phosh.sh (ou a sessao) ainda esta em execucao. */
+    fun isSessionActive(): Boolean {
+        val out = Shell.cmd(
+            "pid=\$(cat ${q("$RUN_DIR/app-enter.pid")} 2>/dev/null); " +
+                "if [ -n \"\$pid\" ] && kill -0 \"\$pid\" 2>/dev/null; then echo alive; " +
+                "elif /system/bin/ps -A 2>/dev/null | grep -q '[e]nter_phosh.sh'; then echo alive; " +
+                "else echo dead; fi"
+        ).exec().getOut()
+        return out.any { it.trim() == "alive" }
+    }
 }

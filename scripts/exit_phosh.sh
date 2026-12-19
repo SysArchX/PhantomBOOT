@@ -165,7 +165,7 @@ start_and_wait() {
     fi
 
     log "iniciando servico Android: $_svc"
-    start "$_svc" 2>/dev/null || true
+    start "$_svc" 2>/dev/null || setprop ctl.start "$_svc" 2>/dev/null || true
 
     _n=0
     while [ "$_n" -lt 40 ]; do
@@ -178,7 +178,21 @@ start_and_wait() {
         _n=$((_n + 1))
     done
 
-    log "aviso: $_svc nao ficou running (estado '${_st:-desconhecido}')"
+    # Segunda tentativa direta pelo init, caso o comando 'start' falhe.
+    log "aviso: $_svc nao ficou running ('${_st:-?}'); tentando setprop ctl.start"
+    setprop ctl.start "$_svc" 2>/dev/null || true
+    _n=0
+    while [ "$_n" -lt 40 ]; do
+        _st="$(getprop "init.svc.$_svc" 2>/dev/null || true)"
+        if [ "$_st" = "running" ]; then
+            log "servico $_svc: running (2a tentativa)"
+            return 0
+        fi
+        sleep 0.25 2>/dev/null || sleep 1
+        _n=$((_n + 1))
+    done
+
+    log "ERRO: $_svc nao ficou running (estado '${_st:-desconhecido}')"
     return 1
 }
 
@@ -269,9 +283,20 @@ ZYGOTE_STATE="$(getprop init.svc.zygote 2>/dev/null || true)"
 log "estado final: surfaceflinger=${SF_STATE:-?} zygote=${ZYGOTE_STATE:-?}"
 
 if [ "$SF_STATE" != "running" ] || [ "$ZYGOTE_STATE" != "running" ]; then
+    log "AVISO: Android nao voltou completamente; nova tentativa em 2s"
+    sleep 2
+    [ "$(getprop init.svc.surfaceflinger 2>/dev/null || true)" = "running" ] || start_and_wait surfaceflinger || true
+    [ "$(getprop init.svc.zygote 2>/dev/null || true)" = "running" ] || start_and_wait zygote || true
+    sync
+    SF_STATE="$(getprop init.svc.surfaceflinger 2>/dev/null || true)"
+    ZYGOTE_STATE="$(getprop init.svc.zygote 2>/dev/null || true)"
+    log "estado final (2a tentativa): surfaceflinger=${SF_STATE:-?} zygote=${ZYGOTE_STATE:-?}"
+fi
+
+if [ "$SF_STATE" != "running" ] || [ "$ZYGOTE_STATE" != "running" ]; then
     log "AVISO: Android nao voltou completamente. Use 'reboot' se a tela continuar preta."
-    if [ "${PHOSH_REBOOT_FALLBACK:-0}" = "1" ]; then
-        log "PHOSH_REBOOT_FALLBACK=1: solicitando reboot de emergencia"
+    if [ "${PHOSH_REBOOT_FALLBACK:-1}" = "1" ]; then
+        log "PHOSH_REBOOT_FALLBACK=1: solicitando reboot de emergencia (evita tela preta travada)"
         setprop sys.powerctl reboot 2>/dev/null || true
     fi
 fi
