@@ -48,6 +48,8 @@ MOUNTED_DEV=0
 MOUNTED_DEVPTS=0
 MOUNTED_PROC=0
 MOUNTED_SYS=0
+MOUNTED_SHM=0
+MOUNTED_RUNOUT=0
 MOUNTED_ANDROID_DOWNLOADS=0
 LOOP_DEV=""
 SERVICES_STOPPED=0
@@ -86,6 +88,8 @@ detach_loop() {
 
 unmount_own_mounts() {
     # Ordem reversa da montagem: sys, proc, dev/pts, dev, imagem.
+    if [ "$MOUNTED_RUNOUT" = 1 ]; then umount_one "$MNT/tmp/run-out"; MOUNTED_RUNOUT=0; fi
+    if [ "$MOUNTED_SHM" = 1 ]; then umount_one "$MNT/dev/shm"; MOUNTED_SHM=0; fi
     if [ "$MOUNTED_SYS" = 1 ]; then umount_one "$MNT/sys"; MOUNTED_SYS=0; fi
     if [ "$MOUNTED_PROC" = 1 ]; then umount_one "$MNT/proc"; MOUNTED_PROC=0; fi
     if [ "$MOUNTED_DEVPTS" = 1 ]; then umount_one "$MNT/dev/pts"; MOUNTED_DEVPTS=0; fi
@@ -221,6 +225,31 @@ MOUNTED_PROC=1
 mount --bind /sys "$MNT/sys" 2>/dev/null || mount -o bind /sys "$MNT/sys" \
     || die "falha no bind de /sys"
 MOUNTED_SYS=1
+
+# /dev/shm dedicado para buffers wl_shm do Wayland (evita travamento apos ~5 min).
+mkdir -p "$MNT/dev/shm" 2>/dev/null || true
+if ! mountpoint -q "$MNT/dev/shm" 2>/dev/null; then
+    if mount -t tmpfs -o size=512M,mode=1777 tmpfs "$MNT/dev/shm" 2>/dev/null; then
+        MOUNTED_SHM=1
+        log "dev/shm montado como tmpfs (512M)"
+    else
+        log "aviso: nao foi possivel montar dev/shm; seguindo sem"
+    fi
+else
+    MOUNTED_SHM=1
+fi
+
+# Bind de RUN_DIR para o chroot (permite copiar logs da sessao ao vivo).
+mkdir -p "$MNT/tmp/run-out" 2>/dev/null || true
+if ! mountpoint -q "$MNT/tmp/run-out" 2>/dev/null; then
+    if mount --bind "$RUN_DIR" "$MNT/tmp/run-out" 2>/dev/null; then
+        MOUNTED_RUNOUT=1
+    elif mount -o bind "$RUN_DIR" "$MNT/tmp/run-out" 2>/dev/null; then
+        MOUNTED_RUNOUT=1
+    else
+        log "aviso: nao foi possivel montar run-out no chroot"
+    fi
+fi
 
 # DNS funcional dentro do chroot (o /etc/resolv.conf da imagem pode ser symlink).
 log "injetando DNS em /etc/resolv.conf"
@@ -415,6 +444,16 @@ fi
 sleep 1
 sync
 log "Android grafico parado; DRM/KMS livre para o Phosh"
+
+# Wakelock do kernel: impede deep sleep enquanto o zygote esta parado.
+echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
+log "wakelock do kernel adquirido: phosh_dualboot"
+
+# Libera a interface wlan0 do Android para uso pelo Debian (Phosh/Wi-Fi).
+log "liberando wlan0 do Android (supplicant)"
+stop wpa_supplicant 2>/dev/null || true
+stop vendor.wpa_supplicant 2>/dev/null || true
+pkill -f wpa_supplicant 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Watchdog do botao fisico (Volume Up + Volume Down por 5 segundos)
@@ -736,6 +775,29 @@ else
     fi
 fi
 
+# Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
+mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
+if [ -x /usr/sbin/wpa_supplicant ]; then
+    /usr/sbin/wpa_supplicant -u -s -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
+    log_inner "wpa_supplicant iniciado (pid $!)"
+else
+    log_inner "aviso: wpa_supplicant ausente; Wi-Fi pode nao aparecer no Phosh"
+fi
+if [ -x /usr/sbin/NetworkManager ]; then
+    /usr/sbin/NetworkManager --no-daemon >/var/log/nm.log 2>&1 &
+    log_inner "NetworkManager iniciado (pid $!)"
+else
+    log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
+fi
+
+# phoc.ini: força 60 Hz no painel DSI-1 (reduz carga do renderer por software).
+mkdir -p /home/user/.config/phoc 2>/dev/null || true
+cat > /home/user/phoc.ini <<'PHOCINI'
+[output:DSI-1]
+mode=1080x2340@60Hz
+PHOCINI
+chown 1000:1000 /home/user/phoc.ini 2>/dev/null || true
+
 # Desliga o apagamento/bloqueio automatico da tela no Phosh (idle-delay=0).
 _prepare_user_settings() {
     if command -v gsettings >/dev/null 2>&1; then
@@ -748,8 +810,14 @@ _prepare_user_settings() {
                 gsettings set org.gnome.desktop.screensaver idle-activation-enabled false
                 gsettings set org.gnome.settings-daemon.plugins.power idle-dim false
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
+                gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0
+                gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing
+                gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing
+                gsettings set org.gnome.desktop.lockdown disable-lock-screen true
+                gsettings set org.gnome.desktop.interface enable-animations false
             "
         ' > /var/log/phosh-user-settings.log 2>&1 || true
+        sleep 1
         log_inner "tela sempre ligada: idle-delay=$(su -s /bin/bash user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; dbus-run-session -- gsettings get org.gnome.desktop.session idle-delay' 2>/dev/null || echo '?')"
     else
         log_inner "aviso: gsettings ausente; tela pode apagar por inatividade"
@@ -765,7 +833,16 @@ run_session() {
     fi
     : > "$_slog"
     log_inner "iniciando phosh-session (WLR_RENDERER=$_renderer WLR_BACKENDS=drm,libinput)"
+    (
+        while :; do
+            cp -f "$_slog" /tmp/run-out/phosh-session.live.log 2>/dev/null || true
+            cp -f /var/log/seatd.log /tmp/run-out/seatd.log 2>/dev/null || true
+            sleep 3
+        done
+    ) &
+    _syncpid=$!
     su -s /bin/bash user -c '
+        cd /home/user || true
         export HOME=/home/user
         export USER=user
         export LOGNAME=user
@@ -777,6 +854,10 @@ run_session() {
         export WLR_DRM_DEVICES=/dev/dri/card0
         export WLR_RENDERER='"$_renderer"'
         export WLR_RENDERER_ALLOW_SOFTWARE=1
+        export WLR_DRM_NO_MODIFIERS=1
+        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+        export WLR_DRM_NO_ATOMIC=1
+        export WLR_NO_HARDWARE_CURSORS=1
         export NO_AT_BRIDGE=1
         export QT_QPA_PLATFORM=wayland
         export SDL_VIDEODRIVER=wayland
@@ -784,7 +865,12 @@ run_session() {
         export WLR_LIBINPUT_NO_DEVICES=1
         exec dbus-run-session -- phosh-session
     ' >> "$_slog" 2>&1
-    return $?
+    _rc=$?
+    kill "$_syncpid" 2>/dev/null || true
+    wait "$_syncpid" 2>/dev/null || true
+    cp -f "$_slog" /tmp/run-out/phosh-session.live.log 2>/dev/null || true
+    cp -f /var/log/seatd.log /tmp/run-out/seatd.log 2>/dev/null || true
+    return $_rc
 }
 
 # Encerra os processos do usuario 'user' (sessao Phosh) para destravar o su.
