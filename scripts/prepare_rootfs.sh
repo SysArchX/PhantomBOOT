@@ -143,6 +143,7 @@ apt-get install -y --no-install-recommends \
     evtest \
     mesa-utils \
     xwayland \
+    wlr-randr \
     ca-certificates \
     pulseaudio \
     alsa-utils \
