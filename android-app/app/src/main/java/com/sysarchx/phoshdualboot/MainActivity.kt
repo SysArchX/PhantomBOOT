@@ -527,6 +527,7 @@ private fun LauncherScreen() {
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             },
@@ -593,7 +594,7 @@ private fun HeroLogo() {
             "λ",
             fontSize = 40.sp,
             fontWeight = FontWeight.Light,
-            color = Color(0xFFE2E8F0),
+            color = Color(0xFFF1F5F9),
         )
     }
 }

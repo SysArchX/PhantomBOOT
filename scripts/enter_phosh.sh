@@ -132,7 +132,15 @@ mkdir -p "$BASE" "$RUN_DIR" || die "nao foi possivel criar $RUN_DIR"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     _oldpid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
     if [ -n "$_oldpid" ] && kill -0 "$_oldpid" 2>/dev/null; then
-        die "outra sessao do PhoshDualBoot ja esta ativa (pid $_oldpid)"
+        _cmd="$(tr '\0' ' ' < "/proc/$_oldpid/cmdline" 2>/dev/null || true)"
+        case "$_cmd" in
+            *enter_phosh.sh*|*oneos_switch.sh*|*phosh*)
+                die "outra sessao do PhoshDualBoot ja esta ativa (pid $_oldpid)"
+                ;;
+            *)
+                log "aviso: lock antigo pertence a pid $_oldpid (nao parece sessao Phosh); removendo"
+                ;;
+        esac
     fi
     log "removendo lock antigo"
     rm -rf "$LOCK_DIR"
