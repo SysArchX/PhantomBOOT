@@ -845,17 +845,6 @@ fi
 if command -v setterm >/dev/null 2>&1; then
     setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
 fi
-# Mantem o backlight aceso (evita tela presa apagada).
-(
-    while :; do
-        for _b in /sys/class/backlight/*; do
-            [ -d "$_b" ] || continue
-            _max="$(cat "$_b/max_brightness" 2>/dev/null || echo 0)"
-            [ "$_max" -gt 0 ] && echo "$_max" > "$_b/brightness" 2>/dev/null || true
-        done
-        sleep 5
-    done
-) &
 
 # phoc.ini: força 60 Hz no painel DSI-1 (reduz carga do renderer por software).
 mkdir -p /home/user/.config/phoc 2>/dev/null || true
