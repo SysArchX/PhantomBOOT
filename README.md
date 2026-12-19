@@ -88,6 +88,10 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.14
+
+- **Tela não trava ao desligar com o botão power**: o botão power não tenta mais suspender/blankar a tela (que ficava presa ao reacender). No Phosh a tela permanece acesa (consistente com o wakelock e o `idle-delay=0`). O console blanking do kernel também é desligado.
+
 ## Novidades da v1.1.13
 
 - **Toque/artefatos**: o watchdog de botões (Volume Up/Down) agora só monitora dispositivos que tenham as teclas de volume. Antes ele lia todos os `/dev/input/event*` (inclusive o touchscreen) com `dd`/`od` para cada evento, gerando centenas de processos por segundo durante o toque e causando travamento/artefatos. Isso reduz a carga de CPU durante o uso do toque.
