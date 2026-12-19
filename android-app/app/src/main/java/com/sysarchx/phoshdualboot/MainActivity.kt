@@ -188,7 +188,7 @@ private fun PhoshApp() {
             Spacer(Modifier.height(6.dp))
             Text("Linux Phosh nativo no Android", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Text("by SysArchX & Gemini", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+            Text("by SysArchX", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
 
             Spacer(Modifier.height(28.dp))
             SectionLabel("Status")
