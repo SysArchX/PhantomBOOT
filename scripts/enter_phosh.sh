@@ -158,15 +158,21 @@ printf '%s\n' "$$" > "$LOCK_DIR/pid"
 
 # Espera um encerramento anterior terminar de desmontar.
 if [ -d "$RUN_DIR/exit.lock" ]; then
-    log "aguardando um encerramento anterior..."
-    _i=0
-    while [ -d "$RUN_DIR/exit.lock" ] && [ "$_i" -lt 20 ]; do
-        sleep 1
-        _i=$((_i + 1))
-    done
-    if [ -d "$RUN_DIR/exit.lock" ]; then
-        log "aviso: removendo exit.lock antigo"
+    _epid="$(cat "$RUN_DIR/exit.lock/pid" 2>/dev/null || true)"
+    if [ -n "$_epid" ] && ! kill -0 "$_epid" 2>/dev/null; then
+        log "removendo exit.lock de processo morto (pid $_epid)"
         rm -rf "$RUN_DIR/exit.lock"
+    else
+        log "aguardando um encerramento anterior..."
+        _i=0
+        while [ -d "$RUN_DIR/exit.lock" ] && [ "$_i" -lt 20 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        if [ -d "$RUN_DIR/exit.lock" ]; then
+            log "aviso: removendo exit.lock antigo"
+            rm -rf "$RUN_DIR/exit.lock"
+        fi
     fi
 fi
 
@@ -271,7 +277,7 @@ if ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin
 fi
 log "rootfs validado"
 
-# Diagnostico do aparelho e do acesso ao hardware (enviado no relatorio remoto).
+# Diagnostico simples do aparelho (sem varredura de /proc/fd, que pode travar).
 {
     echo "model=$(getprop ro.product.model 2>/dev/null)"
     echo "device=$(getprop ro.product.device 2>/dev/null)"
@@ -279,28 +285,15 @@ log "rootfs validado"
     echo "hardware=$(getprop ro.hardware 2>/dev/null) board=$(getprop ro.product.board 2>/dev/null)"
     echo "selinux=$(getenforce 2>/dev/null || echo '?')"
     echo "report_id=$REPORT_ID"
-    echo "unshare_bin=$(command -v busybox 2>/dev/null || command -v unshare 2>/dev/null || echo nenhum)"
     echo "---- /dev/dri ----"
     ls -l /dev/dri 2>&1 || true
-    echo "---- /dev/input ----"
-    ls -l /dev/input/event* 2>&1 | head -20 || true
-    echo "---- acesso DRM/input (root, sem ler os dispositivos) ----"
-    ls -lZ /dev/dri/card0 /dev/dri/renderD128 /dev/input/event0 /dev/input/event1 2>&1 || true
-    [ -e /dev/dri/card0 ] && echo "card0: presente" || echo "card0: ausente"
-    [ -e /dev/dri/renderD128 ] && echo "renderD128: presente" || echo "renderD128: ausente"
-    echo "---- detalhes DRM (card0) ----"
-    cat /sys/class/drm/card0/device/uevent 2>/dev/null | head -10 || true
+    echo "---- /dev/input (contagem) ----"
+    ls /dev/input/event* 2>/dev/null | wc -l
+    echo "---- DRM uevent ----"
+    cat /sys/class/drm/card0/device/uevent 2>/dev/null || true
+    echo "---- DRM status ----"
     for _c in /sys/class/drm/card0-*/status; do
-        [ -f "$_c" ] && echo "$_c: $(cat "$_c" 2>/dev/null)"
-    done
-    echo "---- processos com /dev/dri aberto (antes de parar Android) ----"
-    for _p in /proc/[0-9]*; do
-        [ -d "$_p/fd" ] || continue
-        for _fd in "$_p"/fd/*; do
-            [ -e "$_fd" ] || continue
-            _t="$(readlink "$_fd" 2>/dev/null || true)"
-            case "$_t" in /dev/dri/*) echo "pid=${_p#/proc/} exe=$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null | cut -c1-80) fd=$_t"; break;; esac
-        done
+        [ -r "$_c" ] && echo "$_c: $(cat "$_c" 2>/dev/null)"
     done
 } > "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
 while IFS= read -r _l; do log "diag: $_l"; done < "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
