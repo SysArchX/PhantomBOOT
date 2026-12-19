@@ -2,7 +2,7 @@
 
 Aplicativo Android nativo em **Kotlin + Jetpack Compose + Material 3 (Dynamic Color)** com root via **libsu (KernelSU)**. É a interface do projeto PhoshDualBoot: instala os scripts e binários no aparelho, importa/redimensiona a imagem Debian, inicia o dual-boot, mostra status/logs, envia logs para a VPS e se atualiza pelo GitHub.
 
-Versão atual: `1.1.7` / `versionCode = 19` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
+Versão atual: `1.1.8` / `versionCode = 20` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
 
 ## Build
 
@@ -156,3 +156,4 @@ Componentes/telas:
 - v1.1.5: updater interno (`Updater.kt` + UI), `BootReceiver` (log no boot), versão na tela.
 - v1.1.6: log remoto com token `X-Upload-Token`; servidor da VPS somente leitura no GET e com logs fora da pasta pública.
 - v1.1.7: inicia o D-Bus do sistema no chroot antes do `phosh-session` (corrige o aborto do `gnome-session`).
+- v1.1.8: tela cheia de log no boot (`BootConsole`, `boot.log` ao vivo, barras do sistema ocultas) até o Phosh assumir o display; `pm install` desanexado via script (`setsid`/`nohup`) com resultado em `/data/local/tmp/phoshdualboot-update-result.txt`; download com % e MB baixados/totais/restantes.
