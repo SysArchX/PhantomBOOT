@@ -448,7 +448,10 @@ log "Android grafico parado; DRM/KMS livre para o Phosh"
 # Wakelock do kernel: impede deep sleep enquanto o zygote esta parado.
 echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
 echo off > /sys/power/autosleep 2>/dev/null || true
-log "wakelock do kernel adquirido: phosh_dualboot (autosleep off)"
+# Desativa o phantom process killer do Android (evita congelar sessao Phosh).
+settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true
+device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true
+log "wakelock do kernel adquirido: phosh_dualboot (autosleep off, phantom killer off)"
 
 # Libera hardware (Wi-Fi, audio) do Android para o Debian.
 stop wificond 2>/dev/null || true
@@ -818,7 +821,7 @@ match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
 if [ -x /usr/sbin/wpa_supplicant ]; then
-    /usr/sbin/wpa_supplicant -u -s -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
+    /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
     log_inner "wpa_supplicant iniciado (pid $!)"
 else
     log_inner "aviso: wpa_supplicant ausente; Wi-Fi pode nao aparecer no Phosh"
@@ -843,8 +846,8 @@ if command -v pulseaudio >/dev/null 2>&1; then
     su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 --daemonize=yes' >/var/log/pulse.log 2>&1 || true
     sleep 0.5
     log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
-    # Define saida padrao para o alto-falante.
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _s=$(pactl list sinks short 2>/dev/null | head -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
+    # Tenta expor o alto-falante ALSA real (em vez de auto_null).
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _c=$(aplay -l 2>/dev/null | sed -n "s/^card \([0-9]*\).*/\1/p" | head -1); [ -n "$_c" ] && pactl load-module module-alsa-sink device=hw:$_c,0 2>/dev/null || true; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
 else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
 fi
