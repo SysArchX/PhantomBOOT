@@ -460,18 +460,41 @@ exit "$SESSION_RC"
 INNER_EOF
 chmod 0755 "$MNT/tmp/phosh-inner.sh"
 
-# Compatibilidade: alguns unshare do Android (toybox/busybox) nao suportam --mount-proc.
+# Compatibilidade: unshare varia muito no Android (toybox/busybox/util-linux).
+# Tentamos modos em ordem de preferencia; /proc ja esta bind-mounted no chroot.
 SESSION_RC=1
+_unshare_mode=""
 if unshare --help 2>&1 | grep -q -e '--mount-proc'; then
-    log "usando unshare --mount-proc"
-    unshare --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
-    SESSION_RC=$?
+    _unshare_mode="pid-fork-mountproc"
+elif unshare --pid --fork true >/dev/null 2>&1; then
+    _unshare_mode="pid-fork"
+elif unshare --pid true >/dev/null 2>&1; then
+    _unshare_mode="pid"
 else
-    # /proc ja foi bind-mounted no chroot; --mount-proc nao e necessario aqui.
-    log "unshare sem --mount-proc (detectado); usando fallback compativel"
-    unshare --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
-    SESSION_RC=$?
+    _unshare_mode="none"
 fi
+log "modo unshare selecionado: $_unshare_mode"
+
+case "$_unshare_mode" in
+    pid-fork-mountproc)
+        unshare --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+    pid-fork)
+        unshare --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+    pid)
+        # sem --fork: executa o chroot diretamente no novo PID namespace
+        unshare --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+    none)
+        log "aviso: unshare indisponivel/incompativel; iniciando sem PID namespace"
+        chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+esac
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"
