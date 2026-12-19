@@ -685,9 +685,29 @@ for _ev in /dev/input/event*; do
     fi
 done
 
-# D-Bus do sistema: sem /run/dbus/system_bus_socket o gnome-session/phosh
-# aborta com "Failed to connect to system bus" logo depois do phoc iniciar.
-if [ ! -S /run/dbus/system_bus_socket ]; then
+# D-Bus do sistema: sem um system bus VIVO o gnome-session/phosh aborta
+# com "Failed to connect to system bus" logo depois do phoc iniciar.
+# /run fica na imagem (persistente), entao o socket pode sobrar de sessao
+# anterior sem daemon algum: so aceita se o bus responder de verdade.
+_dbus_alive=0
+if [ -S /run/dbus/system_bus_socket ]; then
+    if command -v dbus-send >/dev/null 2>&1 && \
+       dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetId >/dev/null 2>&1; then
+        _dbus_alive=1
+    fi
+fi
+if [ "$_dbus_alive" = "1" ]; then
+    log_inner "dbus do sistema: ja ativo e respondendo"
+else
+    # Remove socket/pid velhos; encerra daemon antigo se ainda existir.
+    if [ -f /run/dbus/pid ]; then
+        _oldpid="$(tr -dc '0-9' < /run/dbus/pid 2>/dev/null || true)"
+        if [ -n "$_oldpid" ] && grep -q 'dbus-daemon' "/proc/$_oldpid/comm" 2>/dev/null; then
+            kill "$_oldpid" 2>/dev/null || true
+            sleep 0.2
+        fi
+    fi
+    rm -f /run/dbus/system_bus_socket /run/dbus/pid 2>/dev/null || true
     mkdir -p /run/dbus
     DBUS_DAEMON_BIN="$(command -v dbus-daemon 2>/dev/null || true)"
     if [ -n "$DBUS_DAEMON_BIN" ]; then
@@ -697,17 +717,23 @@ if [ ! -S /run/dbus/system_bus_socket ]; then
             sleep 0.1
             _d=$((_d + 1))
         done
+        _bus_ok=0
         if [ -S /run/dbus/system_bus_socket ]; then
-            log_inner "dbus do sistema: socket ok"
+            if command -v dbus-send >/dev/null 2>&1; then
+                dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetId >/dev/null 2>&1 && _bus_ok=1
+            else
+                _bus_ok=1
+            fi
+        fi
+        if [ "$_bus_ok" = "1" ]; then
+            log_inner "dbus do sistema: iniciado e respondendo"
         else
-            log_inner "aviso: dbus do sistema nao criou o socket"
+            log_inner "aviso: dbus do sistema nao criou/respondeu no socket"
             cat /var/log/dbus-system.log 2>/dev/null | while IFS= read -r _l; do log_inner "dbus: $_l"; done
         fi
     else
         log_inner "aviso: dbus-daemon ausente no imagem; gnome-session pode abortar"
     fi
-else
-    log_inner "dbus do sistema: socket ja existente"
 fi
 
 # Desliga o apagamento/bloqueio automatico da tela no Phosh (idle-delay=0).
