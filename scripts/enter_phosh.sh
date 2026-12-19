@@ -142,7 +142,7 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     if [ -n "$_oldpid" ] && kill -0 "$_oldpid" 2>/dev/null; then
         _cmd="$(tr '\0' ' ' < "/proc/$_oldpid/cmdline" 2>/dev/null || true)"
         case "$_cmd" in
-            *enter_phosh.sh*|*oneos_switch.sh*|*phosh*)
+            *enter_phosh.sh*|*oneos_switch.sh*)
                 die "outra sessao do PhoshDualBoot ja esta ativa (pid $_oldpid)"
                 ;;
             *)
@@ -284,11 +284,10 @@ log "rootfs validado"
     ls -l /dev/dri 2>&1 || true
     echo "---- /dev/input ----"
     ls -l /dev/input/event* 2>&1 | head -20 || true
-    echo "---- teste leitura DRM/input (root) ----"
-    dd if=/dev/dri/card0 of=/dev/null bs=1 count=0 2>&1 || true
-    for _e in /dev/input/event0 /dev/input/event1; do
-        [ -e "$_e" ] && { dd if="$_e" of=/dev/null bs=24 count=0 2>&1 || true; }
-    done
+    echo "---- acesso DRM/input (root, sem ler os dispositivos) ----"
+    ls -lZ /dev/dri/card0 /dev/dri/renderD128 /dev/input/event0 /dev/input/event1 2>&1 || true
+    [ -e /dev/dri/card0 ] && echo "card0: presente" || echo "card0: ausente"
+    [ -e /dev/dri/renderD128 ] && echo "renderD128: presente" || echo "renderD128: ausente"
     echo "---- detalhes DRM (card0) ----"
     cat /sys/class/drm/card0/device/uevent 2>/dev/null | head -10 || true
     for _c in /sys/class/drm/card0-*/status; do
