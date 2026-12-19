@@ -77,6 +77,7 @@ watch_device() {
         # od imprime os bytes em hex; o set converte em parametros posicionais.
         set -- $(dd if="$_dev" bs=24 count=1 2>/dev/null | od -An -tx1 -v)
         if [ "$#" -ne 24 ]; then
+            log "watchdog: leitura de $_dev falhou/encerrou ($# bytes); worker encerrado"
             break
         fi
 
