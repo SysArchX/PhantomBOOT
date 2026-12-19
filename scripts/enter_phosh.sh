@@ -292,6 +292,13 @@ log "rootfs validado"
     ls -l /dev/dri 2>&1 || true
     echo "---- /dev/input (contagem) ----"
     ls /dev/input/event* 2>/dev/null | wc -l
+    echo "---- /dev/input (detalhe) ----"
+    ls -l /dev/input 2>&1 | head -20 || true
+    for _e in /dev/input/event*; do
+        [ -e "$_e" ] || continue
+        _en="${_e##*/}"
+        echo "$_e: name=$(cat /sys/class/input/$_en/device/name 2>/dev/null) dev=$(cat /sys/class/input/$_en/dev 2>/dev/null) abs=$(cat /sys/class/input/$_en/device/capabilities/abs 2>/dev/null) rel=$(cat /sys/class/input/$_en/device/capabilities/rel 2>/dev/null) key=$(cut -c1-40 /sys/class/input/$_en/device/capabilities/key 2>/dev/null)"
+    done
     echo "---- DRM uevent ----"
     cat /sys/class/drm/card0/device/uevent 2>/dev/null || true
     echo "---- DRM status ----"
@@ -339,6 +346,14 @@ stop_and_wait() {
     log "aviso: $_svc ainda reporta estado '$_st'"
     return 0
 }
+
+# Salva dono/modo dos eventos de input para restaurar no exit_phosh.sh.
+: > "$RUN_DIR/input_modes"
+for _e in /dev/input/event*; do
+    [ -c "$_e" ] || continue
+    _st="$(stat -c '%a %u:%g %n' "$_e" 2>/dev/null || true)"
+    [ -n "$_st" ] && printf '%s\n' "$_st" >> "$RUN_DIR/input_modes"
+done
 
 log "salvando estado dos servicos graficos do Android"
 if [ "$(getprop init.svc.zygote 2>/dev/null || true)" = "running" ]; then
@@ -587,9 +602,88 @@ if [ -n "$UDEVD_BIN" ]; then
         udevadm settle --timeout=4 >/dev/null 2>&1 || true
     fi
     log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l)"
+    if [ -s /var/log/udevd.log ]; then
+        tail -5 /var/log/udevd.log 2>/dev/null | while IFS= read -r _l; do log_inner "udevd.log: $_l"; done
+    fi
 else
     log_inner "aviso: systemd-udevd ausente; libinput pode nao achar dispositivos"
 fi
+
+# Fallback: dentro do chroot o udevd as vezes nao recebe os uevents do kernel
+# (banco /run/udev/data/c13:* vazio), e o libinput nao acha nenhum dispositivo
+# (Phosh sobe sem toque). Usa o proprio input_id do udev para classificar cada
+# /dev/input/event* e grava o banco manualmente.
+_cap_has_bit() {
+    _cf="$1"; _bit="$2"
+    [ -r "$_cf" ] || return 1
+    set -- $(cat "$_cf" 2>/dev/null)
+    _wi=$(( _bit / 64 ))
+    _bi=$(( _bit % 64 ))
+    [ $# -gt "$_wi" ] || return 1
+    eval "_wv=\${$((_wi + 1))}"
+    _val=$(( 16#$_wv ))
+    [ $(( (_val >> _bi) & 1 )) -eq 1 ]
+}
+seed_udev_db() {
+    _seeded=0
+    for _ev in /dev/input/event*; do
+        [ -e "$_ev" ] || continue
+        _evname="${_ev##*/}"
+        _evsys="/sys/class/input/$_evname"
+        [ -d "$_evsys" ] || continue
+        _devnum="$(cat "$_evsys/dev" 2>/dev/null || true)"
+        [ -n "$_devnum" ] || continue
+        _db="/run/udev/data/c${_devnum}"
+        [ -s "$_db" ] && continue
+        _props=""
+        if command -v udevadm >/dev/null 2>&1; then
+            _props="$(udevadm test-builtin input_id "$_evsys" 2>/dev/null | grep -E '^ID_INPUT(_[A-Z]+)?=1$' || true)"
+        fi
+        if [ -z "$_props" ]; then
+            if _cap_has_bit "$_evsys/device/capabilities/abs" 53; then
+                _props="ID_INPUT=1
+ID_INPUT_TOUCHSCREEN=1"
+            elif _cap_has_bit "$_evsys/device/capabilities/rel" 0 && _cap_has_bit "$_evsys/device/capabilities/rel" 1; then
+                _props="ID_INPUT=1
+ID_INPUT_MOUSE=1"
+            elif _cap_has_bit "$_evsys/device/capabilities/key" 30; then
+                _props="ID_INPUT=1
+ID_INPUT_KEY=1
+ID_INPUT_KEYBOARD=1"
+            elif _cap_has_bit "$_evsys/device/capabilities/key" 116; then
+                _props="ID_INPUT=1
+ID_INPUT_KEY=1"
+            fi
+        fi
+        [ -n "$_props" ] || continue
+        {
+            printf 'I:%s\n' "$(date +%s 2>/dev/null || echo 0)"
+            printf '%s\n' "$_props" | sed 's/^/E:/'
+            printf 'E:ID_SEAT=seat0\n'
+            printf 'G:input\nQ:input\nV:1\n'
+        } > "$_db" 2>/dev/null || true
+        chmod 0644 "$_db" 2>/dev/null || true
+        _seeded=$((_seeded + 1))
+    done
+    log_inner "banco udev semeado manualmente: $_seeded dispositivo(s)"
+}
+if [ "$(ls /run/udev/data/c13:* 2>/dev/null | wc -l)" -eq 0 ]; then
+    seed_udev_db
+fi
+if command -v udevadm >/dev/null 2>&1; then
+    for _ev in /dev/input/event*; do
+        [ -e "$_ev" ] || continue
+        log_inner "udev $_ev: $(udevadm info -q property -n "$_ev" 2>/dev/null | grep -E '^ID_INPUT' | tr '\n' ' ')"
+    done
+fi
+# Garante que o usuario da sessao pode abrir os eventos de input.
+for _ev in /dev/input/event*; do
+    [ -e "$_ev" ] || continue
+    if ! su -s /bin/sh user -c "test -r '$_ev' && test -w '$_ev'" >/dev/null 2>&1; then
+        chmod 0666 "$_ev" 2>/dev/null || true
+        log_inner "liberado acesso do user a $_ev (chmod 0666)"
+    fi
+done
 
 # D-Bus do sistema: sem /run/dbus/system_bus_socket o gnome-session/phosh
 # aborta com "Failed to connect to system bus" logo depois do phoc iniciar.
@@ -615,6 +709,26 @@ if [ ! -S /run/dbus/system_bus_socket ]; then
 else
     log_inner "dbus do sistema: socket ja existente"
 fi
+
+# Desliga o apagamento/bloqueio automatico da tela no Phosh (idle-delay=0).
+_prepare_user_settings() {
+    if command -v gsettings >/dev/null 2>&1; then
+        su -s /bin/bash user -c '
+            export HOME=/home/user USER=user LOGNAME=user
+            export XDG_RUNTIME_DIR=/run/user/1000
+            dbus-run-session -- sh -c "
+                gsettings set org.gnome.desktop.session idle-delay 0
+                gsettings set org.gnome.desktop.screensaver lock-enabled false
+                gsettings set org.gnome.desktop.screensaver idle-activation-enabled false
+                gsettings set org.gnome.settings-daemon.plugins.power idle-dim false
+                gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
+            "
+        ' > /var/log/phosh-user-settings.log 2>&1 || true
+        log_inner "tela sempre ligada: idle-delay=$(su -s /bin/bash user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; dbus-run-session -- gsettings get org.gnome.desktop.session idle-delay' 2>/dev/null || echo '?')"
+    else
+        log_inner "aviso: gsettings ausente; tela pode apagar por inatividade"
+    fi
+}
 
 run_session() {
     _renderer="$1"
@@ -696,6 +810,7 @@ _start_watchdog() {
     SESSION_WATCHDOG_PID=$!
 }
 
+_prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
 run_session gles2

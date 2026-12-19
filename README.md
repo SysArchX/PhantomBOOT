@@ -88,6 +88,12 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.9
+
+- **Toque na tela**: corrigido o caso em que o Phosh abria sem entrada nenhuma (`tags_input=0` nos logs: o udevd do chroot não gerou `/run/udev/data/c13:*`). Agora, se o banco do udev continuar vazio, o script classifica cada `/dev/input/event*` com o próprio `udevadm test-builtin input_id` e grava o banco manualmente; também libera o acesso do usuário aos eventos (com restauração das permissões originais no `exit_phosh.sh`).
+- **Tela não apaga mais por inatividade**: antes da sessão, o `gsettings` do usuário é ajustado com `idle-delay=0`, sem bloqueio de tela e sem suspensão por ociosidade.
+- Diagnóstico de entrada no relatório: nome, `dev` e capacidades de cada `/dev/input/event*`, log do `udevd` e propriedades `ID_INPUT*`.
+
 ## Novidades da v1.1.8
 
 - Tela cheia de log no boot: ao tocar em "Iniciar Dual-Boot", o app troca para uma tela preta estilo console Linux com o `boot.log` ao vivo (linhas em verde/amarelo/vermelho por tipo). Ela fica até o Phosh assumir o display; depois o carregamento é desenhado pelo próprio Phosh.
