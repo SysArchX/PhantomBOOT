@@ -983,6 +983,50 @@ _start_watchdog() {
     SESSION_WATCHDOG_PID=$!
 }
 
+# Watcher do botao power: liga/desliga a saida DSI-1 via wlr-randr (funciona em AMOLED).
+(
+    for _i in $(seq 1 60); do
+        for _s in /run/user/1000/wayland-*; do
+            [ -S "$_s" ] && break 2
+        done
+        sleep 1
+    done
+    echo on > /tmp/phosh-output.state 2>/dev/null || true
+    _toggle_output() {
+        _lock=/tmp/phosh-power.lock
+        while ! mkdir "$_lock" 2>/dev/null; do sleep 0.1; done
+        _state=/tmp/phosh-output.state
+        [ -f "$_state" ] || echo on > "$_state"
+        _cur=$(cat "$_state" 2>/dev/null)
+        if [ "$_cur" = "on" ]; then
+            echo off > "$_state"
+            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1
+        else
+            echo on > "$_state"
+            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on' >/tmp/wlr-power.log 2>&1
+        fi
+        rmdir "$_lock" 2>/dev/null || true
+    }
+    for _dev in /dev/input/event*; do
+        [ -c "$_dev" ] || continue
+        (
+            while :; do
+                set -- $(dd if="$_dev" bs=24 count=1 2>/dev/null | od -An -tx1 -v)
+                [ $# -eq 24 ] || break
+                _type=$((0x${17}+0x${18}*256))
+                [ "$_type" -eq 1 ] || continue
+                _code=$((0x${19}+0x${20}*256))
+                [ "$_code" -eq 116 ] || continue
+                _value=$((0x${21}+0x${22}*256+0x${23}*65536+0x${24}*16777216))
+                [ "$_value" -eq 1 ] || continue
+                _toggle_output
+            done
+        ) &
+    done
+    wait
+) &
+_POWER_WATCHER_PID=$!
+
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
@@ -991,6 +1035,8 @@ run_session gles2
 SESSION_RC=$?
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
+kill "$_POWER_WATCHER_PID" 2>/dev/null || true
+wait "$_POWER_WATCHER_PID" 2>/dev/null || true
 _end=$(date +%s 2>/dev/null || echo 0)
 log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC, $((_end - _start))s)"
 tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
