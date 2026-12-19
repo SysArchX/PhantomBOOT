@@ -86,6 +86,11 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
 
+## Correções da v1.1.1
+
+- Remove testes com `dd count=0` nos dispositivos DRM/input: no toybox do Android `count=0` significa "sem limite", então o diagnóstico ficava bloqueado em `/dev/input/event0` e o script nunca continuava.
+- O lock de sessão só considera ativo um processo cujo cmdline contenha `enter_phosh.sh` ou `oneos_switch.sh` (antes qualquer processo com "phosh" no nome, inclusive o app, bloqueava um novo boot).
+
 ## Correções da v1.1.0
 
 - `phosh-session` usa `systemd-cat` quando o binário existe; no chroot não há journald e o `systemd-cat` falhava com `Failed to create stream fd`, então o `phoc` nunca iniciava. O `enter_phosh.sh` agora instala um substituto em `/usr/local/bin/systemd-cat` que executa o comando direto.
