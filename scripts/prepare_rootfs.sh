@@ -166,10 +166,13 @@ for cmd in seatd phosh-session phoc dbus-run-session su; do
     fi
 done
 
-if [ ! -x /usr/bin/phosh-session ] || [ ! -x /usr/bin/phoc ]; then
-    echo "[chroot] ERRO: phosh-core/phoc ausentes na imagem." >&2
-    exit 1
-fi
+for required in seatd phosh-session phoc; do
+    if ! command -v "$required" >/dev/null 2>&1; then
+        echo "[chroot] ERRO: comando obrigatorio ausente na imagem: $required" >&2
+        echo "[chroot] ERRO: verifique a instalacao de seatd/phosh-core/phoc." >&2
+        exit 1
+    fi
+done
 
 # O seatd usa /run/seatd.sock. /run precisa existir no rootfs.
 mkdir -p /run

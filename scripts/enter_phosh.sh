@@ -222,10 +222,37 @@ rm -f "$MNT/run/seatd.sock" 2>/dev/null || true
 
 # Valida o chroot antes de interromper a One UI.
 log "validando usuario e binarios dentro do chroot"
-chroot "$MNT" /usr/bin/id user >/dev/null 2>&1 \
-    || die "usuario 'user' nao encontrado na imagem. Rode prepare_rootfs.sh na VPS."
-chroot "$MNT" /bin/sh -c 'command -v seatd >/dev/null 2>&1 && command -v phosh-session >/dev/null 2>&1 && command -v phoc >/dev/null 2>&1' \
-    || die "seatd/phosh-session/phoc ausentes na imagem. Rode prepare_rootfs.sh na VPS."
+if [ ! -x "$MNT/usr/bin/id" ] && [ ! -x "$MNT/bin/id" ]; then
+    die "binario /usr/bin/id nao encontrado na imagem montada ($MNT)."
+fi
+# Usa PATH limpo de Debian (o PATH do Android nao inclui /usr/sbin etc.)
+if ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id user >/dev/null 2>&1   && ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/id user >/dev/null 2>&1; then
+    log "diagnostico: falha ao executar 'id user' dentro do chroot"
+    ls -la "$MNT/usr/bin/id" "$MNT/bin/id" 2>&1 | while IFS= read -r _l; do log "diag: $_l"; done || true
+    chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id user 2>&1 | tail -5 | while IFS= read -r _l; do log "diag(id): $_l"; done || true
+    die "usuario 'user' nao encontrado/nao validavel na imagem. Rode prepare_rootfs.sh na VPS."
+fi
+
+_missing=""
+for _b in /usr/sbin/seatd /usr/bin/phosh-session /usr/bin/phoc; do
+    if [ ! -e "$MNT$_b" ] && [ ! -L "$MNT$_b" ]; then
+        _missing="$_missing $_b"
+    fi
+done
+if [ -n "$_missing" ]; then
+    log "diagnostico: binarios ausentes no rootfs montado ($MNT):$_missing"
+    ls -la "$MNT/usr/sbin/seatd" "$MNT/usr/bin/phosh-session" "$MNT/usr/bin/phoc" 2>&1 | while IFS= read -r _l; do log "diag: $_l"; done || true
+    die "seatd/phosh-session/phoc ausentes na imagem (verifique se importou a imagem corrigida)."
+fi
+
+# Verifica tambem via chroot+PATH (o que realmente importa em execucao).
+# IMPORTANTE: usar PATH limpo de Debian; o PATH do Android (herdado pelo chroot)
+# nao inclui /usr/sbin e faz o command -v falhar mesmo com os binarios presentes.
+if ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v seatd >/dev/null 2>&1 && command -v phosh-session >/dev/null 2>&1 && command -v phoc >/dev/null 2>&1'; then
+    log "diagnostico: binarios existem no rootfs, mas nao foram encontrados/executados via chroot com PATH Debian"
+    chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'echo "diag(path): PATH=$PATH"; for c in seatd phosh-session phoc; do command -v "$c" || echo "diag(missing-in-path): $c"; done; ls -la /usr/sbin/seatd /usr/bin/phosh-session /usr/bin/phoc 2>&1' 2>&1 | while IFS= read -r _l; do log "$_l"; done || true
+    die "falha ao validar seatd/phosh-session/phoc dentro do chroot (ambiente/execucao). Veja o log acima."
+fi
 log "rootfs validado"
 
 # Compartilha a pasta de downloads do Android sem gastar espaco extra.
