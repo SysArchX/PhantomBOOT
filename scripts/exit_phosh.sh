@@ -248,6 +248,19 @@ rm -f "$RUN_DIR/loop"
 # ---------------------------------------------------------------------------
 log "restaurando servicos graficos do Android"
 
+# Restaura dono/modo originais dos eventos de input (podem ter sido alterados
+# para dar acesso ao usuario do chroot durante a sessao Phosh).
+if [ -s "$RUN_DIR/input_modes" ]; then
+    log "restaurando permissoes de /dev/input"
+    while read -r _im _io _in; do
+        [ -n "${_in:-}" ] || continue
+        [ -c "$_in" ] || continue
+        chown "$_io" "$_in" 2>/dev/null || true
+        chmod "$_im" "$_in" 2>/dev/null || true
+    done < "$RUN_DIR/input_modes"
+    rm -f "$RUN_DIR/input_modes" 2>/dev/null || true
+fi
+
 # HWC primeiro, depois SurfaceFlinger e por ultimo zygote.
 if [ -s "$RUN_DIR/stopped_hwc" ]; then
     while IFS= read -r _svc; do
@@ -306,7 +319,7 @@ fi
 # ---------------------------------------------------------------------------
 rm -f "$RUN_DIR/needs_zygote" "$RUN_DIR/needs_zygote_secondary" \
       "$RUN_DIR/needs_surfaceflinger" "$RUN_DIR/stopped_hwc" \
-      "$RUN_DIR/trigger" 2>/dev/null || true
+      "$RUN_DIR/trigger" "$RUN_DIR/input_modes" 2>/dev/null || true
 rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp 2>/dev/null || true
 
 log "retorno ao Android concluido"
