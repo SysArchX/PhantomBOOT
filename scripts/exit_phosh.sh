@@ -208,6 +208,8 @@ kill_chroot_processes
 #    exit:  /sys -> /proc -> /dev/pts -> /dev -> imagem
 # ---------------------------------------------------------------------------
 unmount_with_retry "$MNT/home/user/AndroidDownloads"
+unmount_with_retry "$MNT/tmp/run-out"
+unmount_with_retry "$MNT/dev/shm"
 unmount_with_retry "$MNT/sys"
 unmount_with_retry "$MNT/proc"
 unmount_with_retry "$MNT/dev/pts"
@@ -289,6 +291,10 @@ elif [ "$(getprop init.svc.zygote 2>/dev/null || true)" != "running" ] \
     start_and_wait zygote || true
 fi
 
+# Devolve o controle do Wi-Fi a One UI.
+start wpa_supplicant 2>/dev/null || true
+start vendor.wpa_supplicant 2>/dev/null || true
+
 sleep 1
 
 SF_STATE="$(getprop init.svc.surfaceflinger 2>/dev/null || true)"
@@ -321,6 +327,9 @@ rm -f "$RUN_DIR/needs_zygote" "$RUN_DIR/needs_zygote_secondary" \
       "$RUN_DIR/needs_surfaceflinger" "$RUN_DIR/stopped_hwc" \
       "$RUN_DIR/trigger" "$RUN_DIR/input_modes" 2>/dev/null || true
 rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp 2>/dev/null || true
+
+# Libera o wakelock do kernel.
+echo "phosh_dualboot" > /sys/power/wake_unlock 2>/dev/null || true
 
 log "retorno ao Android concluido"
 exit 0
