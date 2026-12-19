@@ -49,7 +49,9 @@ private val FallbackLight = androidx.compose.material3.lightColorScheme(
 @Composable
 fun PhoshDualBootTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    // Dynamic color desativado por padrao: em alguns dispositivos/One UI o
+    // palette dinamico gera contraste ruim (texto escuro sobre fundo escuro).
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = when {

@@ -255,23 +255,26 @@ object RootManager {
             if (isZstd) {
                 onProgress("Descompactando imagem (zstd)…", -1f)
                 val result = Shell.cmd(
-                    "${q("$BIN_DIR/zstd")} -d -f ${q(cacheFile.absolutePath)} -o ${q(tempImage)}"
+                    "${q("$BIN_DIR/zstd")} -d -f ${q(cacheFile.absolutePath)} -o ${q(tempImage)} && sync"
                 ).exec()
                 if (!result.isSuccess) {
                     Shell.cmd("rm -f ${q(tempImage)}").exec()
                     return Pair(false, (result.out + result.err).joinToString("\n")
                         .ifBlank { "Falha na descompactação zstd." })
                 }
+                // Libera cache antes do resize para reduzir pico de uso em /data.
+                cacheFile.delete()
             } else {
                 onProgress("Copiando imagem para o armazenamento Linux…", -1f)
                 val result = Shell.cmd(
-                    "cp ${q(cacheFile.absolutePath)} ${q(tempImage)} || exit 1"
+                    "cp ${q(cacheFile.absolutePath)} ${q(tempImage)} && sync || exit 1"
                 ).exec()
                 if (!result.isSuccess) {
                     Shell.cmd("rm -f ${q(tempImage)}").exec()
                     return Pair(false, (result.out + result.err).joinToString("\n")
                         .ifBlank { "Falha ao copiar a imagem." })
                 }
+                cacheFile.delete()
             }
 
             // Redimensiona apenas se o tamanho alocado for maior que a imagem base.
@@ -280,6 +283,12 @@ object RootManager {
                 val baseSize = Shell.cmd("stat -c %s ${q(tempImage)} 2>/dev/null || echo 0")
                     .exec().getOut().firstOrNull()?.trim()?.toLongOrNull() ?: 0L
                 if (allocatedBytes > baseSize) {
+                    val freeBefore = readFreeDataBytes()
+                    val needed = allocatedBytes - baseSize
+                    if (freeBefore > 0 && needed > (freeBefore - (256L * 1024L * 1024L))) {
+                        Shell.cmd("rm -f ${q(tempImage)}").exec()
+                        return Pair(false, "Espaço insuficiente em /data para alocar ${allocatedBytes / (1024L * 1024L * 1024L)} GB (livre agora: ${freeBefore / (1024L * 1024L)} MB).")
+                    }
                     onProgress("Redimensionando partição ext4…", -1f)
                     val truncate = Shell.cmd(
                         "truncate -s $allocatedBytes ${q(tempImage)} 2>/dev/null || " +
