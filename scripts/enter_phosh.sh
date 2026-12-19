@@ -583,8 +583,8 @@ run_session() {
         export SDL_VIDEODRIVER=wayland
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=0
-        exec dbus-run-session -- phosh-session >> '"$_slog"' 2>&1
-    '
+        exec dbus-run-session -- phosh-session
+    ' >> "$_slog" 2>&1
     return $?
 }
 
