@@ -1,4 +1,4 @@
-# PhoshDualBoot
+# PhantomBOOT (codinome Phantom)
 
 Dual-boot real de usuário (soft-reboot) entre Android (One UI) e Debian 13 (Trixie) ARM64 com Phosh em um Samsung Galaxy A17 com root via KernelSU e bootloader trancado.
 
@@ -87,6 +87,13 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 - o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
+
+## Novidades da v1.1.16
+
+- Rebrand: app e repositório renomeados para PhantomBOOT; codinome Phantom.
+- Novo ícone: metade robô Android, metade pinguim Linux.
+- Animação de entrada (splash) e tema PhantomBOOT (ciano/âmbar).
+- Atualização continua com progresso (%).
 
 ## Novidades da v1.1.15
 
