@@ -57,11 +57,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sysarchx.phoshdualboot.ui.PhoshDualBootTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -113,8 +118,13 @@ private fun PhoshApp() {
     var updateChecking by remember { mutableStateOf(false) }
     var showUpdate by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(-1) }
+    var updateDoneBytes by remember { mutableStateOf(0L) }
+    var updateTotalBytes by remember { mutableStateOf(0L) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateDone by remember { mutableStateOf<String?>(null) }
+    var consoleMode by remember { mutableStateOf(false) }
+    var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    val view = LocalView.current
 
     val refresh = rememberStatusRefresh(context, phase, importing, { status = it }, { phase = it })
 
@@ -138,11 +148,17 @@ private fun PhoshApp() {
         val info = updateInfo ?: return
         updateBusy = true
         updateProgress = 0
+        updateDoneBytes = 0L
+        updateTotalBytes = info.size
         updateDone = null
         scope.launch {
             val file = withContext(Dispatchers.IO) {
-                Updater.download(context, info) { pct ->
-                    scope.launch(Dispatchers.Main) { updateProgress = pct }
+                Updater.download(context, info) { pct, done, total ->
+                    scope.launch(Dispatchers.Main) {
+                        updateProgress = pct
+                        updateDoneBytes = done
+                        if (total > 0) updateTotalBytes = total
+                    }
                 }
             }
             if (file == null) {
@@ -153,14 +169,56 @@ private fun PhoshApp() {
             updateProgress = 100
             val (ok, msg) = withContext(Dispatchers.IO) { Updater.installAsRoot(file) }
             updateBusy = false
-            updateDone = if (ok) "Atualização instalada. Abra o app novamente." else "Falha ao instalar: $msg"
+            updateDone = if (ok) "Instalando a atualização… O app vai fechar e reabrir sozinho. Se não reabrir, abra manualmente." else "Falha ao instalar: $msg"
         }
     }
 
     LaunchedEffect(Unit) {
         refresh(true)
+        val installResult = withContext(Dispatchers.IO) { Updater.readInstallResult() }
+        if (installResult != null) {
+            withContext(Dispatchers.IO) { Updater.clearInstallResult() }
+            if (!installResult.contains("Success", ignoreCase = true)) {
+                launchError = "A atualização anterior falhou: " + installResult.take(400)
+            }
+        }
         withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
         checkUpdate(false)
+    }
+
+    // Tela cheia de log do boot: fica na tela enquanto o script prepara a sessão.
+    LaunchedEffect(consoleMode, phase) {
+        if (!consoleMode) return@LaunchedEffect
+        var seenAlive = false
+        val started = System.currentTimeMillis()
+        try {
+            while (consoleMode) {
+                val lines = withContext(Dispatchers.IO) { RootManager.readLogTail(200) }
+                val alive = withContext(Dispatchers.IO) { RootManager.isSessionActive() }
+                consoleLines = lines
+                if (alive) seenAlive = true
+                if ((seenAlive && !alive) || (!seenAlive && !alive && System.currentTimeMillis() - started > 15000)) {
+                    consoleMode = false
+                    phase = Phase.READY
+                    refresh(true)
+                    break
+                }
+                delay(250)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    // Esconde as barras do sistema durante a tela cheia de log.
+    LaunchedEffect(consoleMode) {
+        val window = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (consoleMode) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -373,6 +431,8 @@ private fun PhoshApp() {
                             showConfirm = false
                             launchError = null
                             launchLog = ""
+                            consoleLines = emptyList()
+                            consoleMode = true
                             phase = Phase.LAUNCHING
                             LogReporter.start(context)
                             scope.launch {
@@ -382,6 +442,7 @@ private fun PhoshApp() {
                                     Thread.sleep(1200)
                                     result
                                 }
+                                if (!ok) consoleMode = false
                                 launchLog = withContext(Dispatchers.IO) {
                                     RootManager.readLogTail(120).joinToString("\n")
                                 }
@@ -458,8 +519,11 @@ private fun PhoshApp() {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(6.dp))
+                            val baixado = formatBytes(updateDoneBytes)
+                            val total = if (updateTotalBytes > 0) formatBytes(updateTotalBytes) else "?"
+                            val faltam = if (updateTotalBytes > 0) formatBytes((updateTotalBytes - updateDoneBytes).coerceAtLeast(0L)) else "?"
                             Text(
-                                if (updateProgress >= 100) "Instalando…" else "Baixando… ${updateProgress.coerceAtLeast(0)}%",
+                                if (updateProgress >= 100) "Instalando…" else "Baixando… ${updateProgress.coerceAtLeast(0)}% · $baixado de $total · faltam $faltam",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -511,6 +575,52 @@ private fun PhoshApp() {
                         importSuccess = null
                     }
                 },
+            )
+        }
+
+        if (consoleMode) {
+            BootConsole(lines = consoleLines)
+        }
+    }
+}
+
+@Composable
+private fun BootConsole(lines: List<String>) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(lines.size) {
+        delay(60)
+        scroll.scrollTo(scroll.maxValue)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .safeDrawingPadding()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .verticalScroll(scroll),
+    ) {
+        lines.forEach { line ->
+            val color = when {
+                line.contains("ERRO", ignoreCase = true) || line.contains("fail", ignoreCase = true) || line.contains("error", ignoreCase = true) -> Color(0xFFFF6B6B)
+                line.contains("aviso", ignoreCase = true) || line.contains("WARN", ignoreCase = true) -> Color(0xFFFFD866)
+                line.contains(" ok", ignoreCase = true) || line.contains("pronto", ignoreCase = true) || line.contains("validado", ignoreCase = true) -> Color(0xFF6BFF8F)
+                else -> Color(0xFFE6E6E6)
+            }
+            Text(
+                text = line,
+                color = color,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+            )
+        }
+        if (lines.isEmpty()) {
+            Text(
+                text = "PhoshDualBoot: iniciando o boot… aguarde.",
+                color = Color(0xFFE6E6E6),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
             )
         }
     }

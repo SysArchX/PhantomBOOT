@@ -79,8 +79,8 @@ object Updater {
         return false
     }
 
-    /** Baixa o APK para o cache do app. onProgress recebe 0..100 (ou -1). */
-    fun download(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File? {
+    /** Baixa o APK para o cache do app. onProgress recebe (pct 0..100, bytes baixados, bytes totais). */
+    fun download(context: Context, info: UpdateInfo, onProgress: (Int, Long, Long) -> Unit): File? {
         val out = File(context.cacheDir, "update-${info.version}.apk")
         var conn: HttpURLConnection? = null
         return try {
@@ -107,8 +107,10 @@ object Updater {
                             val pct = ((done * 100) / total).toInt()
                             if (pct != lastPct) {
                                 lastPct = pct
-                                onProgress(pct)
+                                onProgress(pct, done, total)
                             }
+                        } else {
+                            onProgress(-1, done, 0L)
                         }
                     }
                 }
@@ -126,21 +128,66 @@ object Updater {
         }
     }
 
-    /** Instala o APK baixado via root (pm install). Retorna (ok, mensagem). */
+    const val INSTALL_RESULT = "/data/local/tmp/phoshdualboot-update-result.txt"
+    private const val INSTALL_SCRIPT = "/data/local/tmp/phoshdualboot-install.sh"
+    private const val INSTALL_TARGET = "/data/local/tmp/phoshdualboot-update.apk"
+
+    /**
+     * Instala o APK baixado via root (pm install).
+     * O pm install roda em um script desanexado do processo do app (setsid/nohup),
+     * porque o Android mata o processo do app durante a atualizacao. Sem isso, o
+     * shell morria no meio do pm install e a instalacao falhava no final.
+     * O resultado fica em INSTALL_RESULT e e lido na proxima abertura do app.
+     */
     fun installAsRoot(apk: File): Pair<Boolean, String> {
         return try {
-            val target = "/data/local/tmp/phoshdualboot-update.apk"
+            val script = "#!/system/bin/sh\n" +
+                "rm -f '$INSTALL_RESULT'\n" +
+                "pm install -r -d '$INSTALL_TARGET' > '$INSTALL_RESULT' 2>&1\n" +
+                "echo \"EXIT:\$?\" >> '$INSTALL_RESULT'\n" +
+                "rm -f '$INSTALL_TARGET' '$INSTALL_SCRIPT'\n"
             val cmd = buildString {
-                append("cp -f '${apk.absolutePath}' '$target' || exit 2\n")
-                append("chmod 0644 '$target'\n")
-                append("pm install -r -d '$target' 2>&1\n")
+                append("cp -f '${apk.absolutePath}' '$INSTALL_TARGET' || exit 2\n")
+                append("chmod 0644 '$INSTALL_TARGET' || exit 3\n")
+                append("rm -f '$INSTALL_RESULT'\n")
+                append("cat > '$INSTALL_SCRIPT' <<'EOF_UPDATE'\n")
+                append(script)
+                append("EOF_UPDATE\n")
+                append("chmod 0755 '$INSTALL_SCRIPT'\n")
+                append("if command -v setsid >/dev/null 2>&1; then\n")
+                append("  setsid /system/bin/sh '$INSTALL_SCRIPT' >/dev/null 2>&1 < /dev/null &\n")
+                append("else\n")
+                append("  nohup /system/bin/sh '$INSTALL_SCRIPT' >/dev/null 2>&1 < /dev/null &\n")
+                append("fi\n")
+                append("sleep 1\n")
+                append("if [ -f '$INSTALL_RESULT' ]; then echo INSTALL_ALREADY_DONE; else echo INSTALL_STARTED; fi\n")
             }
             val result = Shell.cmd(cmd).exec()
             val output = (result.out + result.err).joinToString("\n").trim()
-            val ok = output.contains("Success", ignoreCase = true)
-            Pair(ok, output.ifBlank { if (ok) "Sucesso" else "Sem resposta do instalador" })
+            if (output.contains("INSTALL_STARTED") || output.contains("INSTALL_ALREADY_DONE")) {
+                Pair(true, "Instalação iniciada")
+            } else {
+                Pair(false, output.ifBlank { "Falha ao iniciar a instalação" })
+            }
         } catch (e: Throwable) {
             Pair(false, e.message ?: "Falha ao instalar")
+        }
+    }
+
+    /** Resultado do ultimo pm install (texto do pm install + linha EXIT:n), ou null. */
+    fun readInstallResult(): String? {
+        return try {
+            Shell.cmd("cat '$INSTALL_RESULT' 2>/dev/null || true").exec().getOut()
+                .joinToString("\n").trim().ifBlank { null }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun clearInstallResult() {
+        try {
+            Shell.cmd("rm -f '$INSTALL_RESULT' '$INSTALL_TARGET' 2>/dev/null || true").exec()
+        } catch (_: Throwable) {
         }
     }
 }
