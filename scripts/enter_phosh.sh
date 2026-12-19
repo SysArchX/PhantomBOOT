@@ -449,6 +449,15 @@ log "Android grafico parado; DRM/KMS livre para o Phosh"
 echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
 log "wakelock do kernel adquirido: phosh_dualboot"
 
+# Libera hardware (Wi-Fi, audio) do Android para o Debian.
+stop wificond 2>/dev/null || true
+stop wifi 2>/dev/null || true
+stop audioserver 2>/dev/null || true
+stop media 2>/dev/null || true
+if command -v ip >/dev/null 2>&1; then
+    ip link set wlan0 down 2>/dev/null || true
+fi
+
 # Modo performance: prioriza responsividade da UI (Phosh/pixman).
 for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -w "$_g" ] && echo performance > "$_g" 2>/dev/null || true
@@ -800,6 +809,8 @@ cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<'NMCONF'
 plugins=keyfile
 [device]
 wifi.scan-rand-mac-address=no
+match-device=interface-name:wlan0
+managed=1
 NMCONF
 if [ -x /usr/sbin/wpa_supplicant ]; then
     /usr/sbin/wpa_supplicant -u -s -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
@@ -820,7 +831,10 @@ if command -v pulseaudio >/dev/null 2>&1; then
     usermod -aG audio user 2>/dev/null || true
     mkdir -p /run/user/1000/pulse 2>/dev/null || true
     chown -R 1000:1000 /run/user/1000 2>/dev/null || true
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1' >/var/log/pulse.log 2>&1 || true
+    pkill -u user pulseaudio 2>/dev/null || true
+    sleep 0.3
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 --daemonize=yes' >/var/log/pulse.log 2>&1 || true
+    sleep 0.5
     log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
 else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
@@ -897,7 +911,6 @@ run_session() {
         export WLR_RENDERER='"$_renderer"'
         export WLR_RENDERER_ALLOW_SOFTWARE=1
         export WLR_DRM_NO_MODIFIERS=1
-        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
         export WLR_DRM_NO_ATOMIC=1
         export WLR_NO_HARDWARE_CURSORS=1
         export WLR_DEBUG=error
@@ -972,30 +985,30 @@ _start_watchdog() {
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta pixman primeiro (software, mais estavel para toque; evita artefatos do gles2 neste hardware).
-run_session pixman
+# Tenta gles2 primeiro (GPU, mais fluido); cai para pixman se falhar.
+run_session gles2
 SESSION_RC=$?
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 _end=$(date +%s 2>/dev/null || echo 0)
-log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC, $((_end - _start))s)"
-tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
-send_report "pixman"
+log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC, $((_end - _start))s)"
+tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
+send_report "gles2"
 
 if [ -f /tmp/phosh-timeout ]; then
-    log_inner "watchdog de inicio disparou; nao vou tentar gles2"
+    log_inner "watchdog de inicio disparou; nao vou tentar pixman"
 else
-    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
+    # Se o gles2 falhou rapido, tenta o renderer pixman como alternativa.
     if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
-        log_inner "tentando novamente com renderer gles2"
+        log_inner "tentando novamente com renderer pixman"
         _start_watchdog
-        run_session gles2
+        run_session pixman
         SESSION_RC=$?
         kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
         wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-        log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC)"
-        tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
-        send_report "gles2"
+        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
+        send_report "pixman"
     fi
 fi
 
