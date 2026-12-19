@@ -86,6 +86,12 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
 
+## Correções da v1.1.4
+
+- `WLR_LIBINPUT_NO_DEVICES=1`: o `phoc` não morre mais quando o libinput não acha dispositivos de entrada. O log da v1.1.1 mostrou o porquê da tela preta: o display DRM ligava (DSI-1, 1080x2340@90Hz) e o Phosh caía em seguida com `libinput initialization failed, no input devices`.
+- Inicia o `systemd-udevd` dentro do chroot e dispara `udevadm trigger` para `/dev/input`, para o libinput enxergar o toque. Regra udev mantém o grupo 1004 (input do Android).
+- Relatório remoto inclui as propriedades udev dos eventos de entrada e o log do udevd.
+
 ## Correções da v1.1.3
 
 - Remove a varredura de `/proc/*/fd` do diagnóstico (ela ficava bloqueada em alguns processos do Android, travando o script antes de parar a tela). O diagnóstico agora usa só leitura direta de propriedades, `/dev/dri` e `/sys/class/drm`.
