@@ -2,7 +2,7 @@
 
 Aplicativo Android nativo em **Kotlin + Jetpack Compose + Material 3 (Dynamic Color)** com root via **libsu (KernelSU)**. É a interface do projeto PhoshDualBoot: instala os scripts e binários no aparelho, importa/redimensiona a imagem Debian, inicia o dual-boot, mostra status/logs, envia logs para a VPS e se atualiza pelo GitHub.
 
-Versão atual: `1.1.5` / `versionCode = 17` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
+Versão atual: `1.1.6` / `versionCode = 18` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
 
 ## Build
 
@@ -122,7 +122,7 @@ Componentes/telas:
 
 ## `LogReporter.kt` e `RemoteLog.kt`
 
-- `RemoteLog.URL = "http://163.176.170.31:8080/"`; `upload(remoteName, content)` faz POST com cabeçalho `X-Filename: remoteName`, corpo texto UTF-8, timeouts 5 s/12 s; o servidor grava em `uploads/<timestamp>-<X-Filename>`.
+- `RemoteLog.URL = "http://163.176.170.31:8080/"`; `upload(remoteName, content)` faz POST com os cabeçalhos `X-Upload-Token` (token fixo em `RemoteLog.TOKEN`, igual ao usado nos scripts) e `X-Filename: remoteName`, corpo texto UTF-8, timeouts 5 s/12 s; o servidor grava fora da pasta pública, em `/home/lazaro/phosh-private/uploads/<timestamp>-<X-Filename>` (sem listagem e sem GET público). Sem o token a VPS responde 403.
 - `LogReporter.start(context)` (chamado durante a sessão pelo app): envia relatório inicial `phoshdualboot-<sessão>-start.log`, depois a cada 2 s coleta o relatório e envia quando o hash muda (`-1..N.log`), por até 15 min; quando `isSessionActive()` fica falso, envia `-final.log` e guarda o hash em `SharedPreferences("phosh_remote_log", "last_hash")`.
 - `LogReporter.uploadPendingIfChanged(context)`: ao abrir o app, se o relatório atual tem hash diferente do salvo, envia `phoshdualboot-startup-<timestamp>.log` e atualiza o hash.
 - `LogReporter.uploadOnBoot(context)`: chamado pelo `BootReceiver`; espera até 15 min por rede ativa (`ConnectivityManager.activeNetwork`), tenta enviar `phoshdualboot-boot-<timestamp>.log` a cada 8 s, para ao conseguir.
@@ -143,7 +143,7 @@ Componentes/telas:
 3. Atualizar a seção de novidades no `README.md` da raiz.
 4. Rodar `./build_apk.sh` e confirmar `BUILD SUCCESSFUL`.
 5. Publicar a release no GitHub com tag `vX.Y.Z` (ex.: `v1.1.6`) e anexar o `.apk` — o updater interno depende disso.
-6. (Opcional) enviar o APK para a VPS (`http://163.176.170.31:8080/`): a listagem do servidor já tem `PhoshDualBoot-1.1.0.apk` ... `PhoshDualBoot-1.1.4.apk`; a 1.1.5 local ainda não está lá.
+6. Copiar o APK para a VPS: `cp PhoshDualBoot-debug.apk /home/lazaro/phosh-build/PhoshDualBoot-X.Y.Z.apk` (o servidor `:8080` serve só o APK permitido; mova os antigos para `/home/lazaro/phosh-private/old-apks/`).
 
 ## Histórico (resumo)
 
@@ -154,3 +154,4 @@ Componentes/telas:
 - v1.1.3: remove `/proc/*/fd`; lock de exit reciclado.
 - v1.1.4: `WLR_LIBINPUT_NO_DEVICES=1`; udevd no chroot; relatório com udev.
 - v1.1.5: updater interno (`Updater.kt` + UI), `BootReceiver` (log no boot), versão na tela.
+- v1.1.6: log remoto com token `X-Upload-Token`; servidor da VPS somente leitura no GET e com logs fora da pasta pública.
