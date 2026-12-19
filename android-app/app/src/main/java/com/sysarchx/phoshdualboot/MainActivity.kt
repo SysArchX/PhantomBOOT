@@ -147,29 +147,11 @@ private fun PhoshApp() {
     fun runUpdate() {
         val info = updateInfo ?: return
         updateBusy = true
-        updateProgress = 0
-        updateDoneBytes = 0L
-        updateTotalBytes = info.size
         updateDone = null
         scope.launch {
-            val file = withContext(Dispatchers.IO) {
-                Updater.download(context, info) { pct, done, total ->
-                    scope.launch(Dispatchers.Main) {
-                        updateProgress = pct
-                        updateDoneBytes = done
-                        if (total > 0) updateTotalBytes = total
-                    }
-                }
-            }
-            if (file == null) {
-                updateBusy = false
-                updateDone = "Falha ao baixar o APK. Tente novamente."
-                return@launch
-            }
-            updateProgress = 100
-            val (ok, msg) = withContext(Dispatchers.IO) { Updater.installAsRoot(file) }
+            val (ok, msg) = withContext(Dispatchers.IO) { Updater.startBackgroundUpdate(info.version) }
             updateBusy = false
-            updateDone = if (ok) "Instalando a atualização… O app vai fechar e reabrir sozinho. Se não reabrir, abra manualmente." else "Falha ao instalar: $msg"
+            updateDone = if (ok) msg else "Falha ao iniciar: $msg"
         }
     }
 

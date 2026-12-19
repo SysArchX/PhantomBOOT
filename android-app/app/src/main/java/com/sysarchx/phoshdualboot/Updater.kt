@@ -174,6 +174,49 @@ object Updater {
         }
     }
 
+    /**
+     * Inicia a atualizacao em segundo plano (download + install) em um shell
+     * desanexado, para que o app possa ser fechado durante o processo.
+     * O resultado fica em INSTALL_RESULT e e lido na proxima abertura.
+     */
+    fun startBackgroundUpdate(version: String): Pair<Boolean, String> {
+        val url = "https://github.com/SysArchX/PhoshDualBoot/releases/download/v$version/PhoshDualBoot-$version.apk"
+        val scriptPath = "/data/local/tmp/phoshdualboot-bg-update.sh"
+        return try {
+            val script = buildString {
+                append("#!/system/bin/sh\n")
+                append("rm -f '$INSTALL_TARGET' '$INSTALL_RESULT'\n")
+                append("if command -v wget >/dev/null 2>&1; then\n")
+                append("  wget -O '$INSTALL_TARGET' '$url' >/data/local/tmp/phoshdualboot-bg-download.log 2>&1\n")
+                append("elif command -v curl >/dev/null 2>&1; then\n")
+                append("  curl -L -o '$INSTALL_TARGET' '$url' >/data/local/tmp/phoshdualboot-bg-download.log 2>&1\n")
+                append("else\n")
+                append("  echo 'sem wget/curl para baixar' > '$INSTALL_RESULT'\n")
+                append("  exit 1\n")
+                append("fi\n")
+                append("if [ ! -s '$INSTALL_TARGET' ]; then echo 'falha ao baixar o APK' > '$INSTALL_RESULT'; exit 1; fi\n")
+                append("pm install -r -d '$INSTALL_TARGET' > '$INSTALL_RESULT' 2>&1\n")
+                append("echo \"EXIT:\$?\" >> '$INSTALL_RESULT'\n")
+                append("rm -f '$INSTALL_TARGET' '$scriptPath'\n")
+            }
+            val cmd = buildString {
+                append("cat > '$scriptPath' <<'EOF_BG'\n")
+                append(script)
+                append("EOF_BG\n")
+                append("chmod 0755 '$scriptPath'\n")
+                append("nohup /system/bin/sh '$scriptPath' >/dev/null 2>&1 < /dev/null &\n")
+                append("sleep 1\n")
+                append("echo BG_STARTED\n")
+            }
+            val result = Shell.cmd(cmd).exec()
+            val output = (result.out + result.err).joinToString("\n").trim()
+            if (output.contains("BG_STARTED")) Pair(true, "Atualização iniciada em segundo plano. Você pode fechar o app.")
+            else Pair(false, output.ifBlank { "Falha ao iniciar a atualização" })
+        } catch (e: Throwable) {
+            Pair(false, e.message ?: "Falha ao iniciar a atualização")
+        }
+    }
+
     /** Resultado do ultimo pm install (texto do pm install + linha EXIT:n), ou null. */
     fun readInstallResult(): String? {
         return try {
