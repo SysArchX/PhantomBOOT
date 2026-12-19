@@ -86,6 +86,10 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
 
+## Correções da v1.1.2
+
+- O redirecionamento `>> /var/log/phosh-session.log` estava dentro do `su user`, que não pode escrever em `/var/log`. Resultado: `Permission denied` e o `phosh-session` nunca executava. Agora o redirecionamento é feito pelo root, fora do `su`.
+
 ## Correções da v1.1.1
 
 - Remove testes com `dd count=0` nos dispositivos DRM/input: no toybox do Android `count=0` significa "sem limite", então o diagnóstico ficava bloqueado em `/dev/input/event0` e o script nunca continuava.
