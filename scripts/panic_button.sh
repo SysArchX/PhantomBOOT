@@ -25,7 +25,7 @@ EXIT_SCRIPT="$SCRIPT_DIR/exit_phosh.sh"
 
 KEY_VOLUMEUP=115
 KEY_VOLUMEDOWN=114
-HOLD_SECONDS=5
+HOLD_SECONDS=3
 
 log() { printf '[%s] [panic] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
