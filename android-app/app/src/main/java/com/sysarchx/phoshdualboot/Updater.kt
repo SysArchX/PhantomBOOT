@@ -16,7 +16,7 @@ data class UpdateInfo(
 
 /** Consulta a ultima release no GitHub, baixa o APK e instala com root. */
 object Updater {
-    private const val API = "https://api.github.com/repos/SysArchX/PhoshDualBoot/releases/latest"
+    private const val API = "https://api.github.com/repos/SysArchX/PhantomBOOT/releases/latest"
 
     fun currentVersion(context: Context): String {
         return try {
@@ -180,7 +180,7 @@ object Updater {
      * O resultado fica em INSTALL_RESULT e e lido na proxima abertura.
      */
     fun startBackgroundUpdate(version: String): Pair<Boolean, String> {
-        val url = "https://github.com/SysArchX/PhoshDualBoot/releases/download/v$version/PhoshDualBoot-$version.apk"
+        val url = "https://github.com/SysArchX/PhantomBOOT/releases/download/v$version/PhantomBOOT-$version.apk"
         val scriptPath = "/data/local/tmp/phoshdualboot-bg-update.sh"
         return try {
             val script = buildString {

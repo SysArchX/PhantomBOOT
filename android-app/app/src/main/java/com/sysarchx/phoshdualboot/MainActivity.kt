@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -72,7 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sysarchx.phoshdualboot.ui.PhoshDualBootTheme
+import com.sysarchx.phoshdualboot.ui.PhantomBootTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -82,7 +84,7 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { PhoshDualBootTheme { PhoshApp() } }
+        setContent { PhantomBootTheme { PhoshApp() } }
     }
 }
 
@@ -125,6 +127,7 @@ private fun PhoshApp() {
     var updateDone by remember { mutableStateOf<String?>(null) }
     var consoleMode by remember { mutableStateOf(false) }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var splash by remember { mutableStateOf(true) }
     val view = LocalView.current
 
     val refresh = rememberStatusRefresh(context, phase, importing, { status = it }, { phase = it })
@@ -186,6 +189,8 @@ private fun PhoshApp() {
         withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
         checkUpdate(false)
     }
+
+    LaunchedEffect(Unit) { delay(1500); splash = false }
 
     // Tela cheia de log do boot: fica na tela enquanto o script prepara a sessão.
     LaunchedEffect(consoleMode, phase) {
@@ -289,7 +294,7 @@ private fun PhoshApp() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "PhoshDualBoot",
+                    "PhantomBOOT",
                     style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, lineHeight = 40.sp),
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -298,7 +303,7 @@ private fun PhoshApp() {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text("Linux Phosh nativo no Android", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Linux Phosh nativo no Android · codinome Phantom", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
             Text("by SysArchX · v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
 
@@ -595,6 +600,31 @@ private fun PhoshApp() {
 
         if (consoleMode) {
             BootConsole(lines = consoleLines)
+        }
+
+        AnimatedVisibility(visible = splash, exit = fadeOut(animationSpec = tween(500))) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "PhantomBOOT",
+                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, fontSize = 40.sp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Linux Phosh nativo no Android",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                }
+            }
         }
     }
 }
