@@ -86,7 +86,13 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 - na próxima abertura do app, se o último log ainda não foi enviado (ex.: reboot forçado);
 - o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
 
-Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
+Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
+
+## Novidades da v1.1.6
+
+- Envio de log para a VPS protegido por token (`X-Upload-Token`): sem o token a VPS recusa (403). Os logs ficam fora da pasta pública do servidor, sem listagem e sem download público.
+- Servidor de downloads somente leitura (GET/HEAD de arquivos permitidos); upload anônimo desativado.
+- Releases antigas removidas do GitHub; somente a 1.1.6 é publicada.
 
 ## Novidades da v1.1.5
 

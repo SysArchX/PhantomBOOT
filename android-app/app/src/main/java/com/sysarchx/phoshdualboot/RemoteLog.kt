@@ -9,6 +9,7 @@ import java.net.URL
  */
 object RemoteLog {
     const val URL = "http://163.176.170.31:8080/"
+    private const val TOKEN = "49ae688e43baec746d5e939d7667bdef"
 
     fun upload(remoteName: String, content: String): Boolean {
         if (content.isBlank()) return false
@@ -20,6 +21,7 @@ object RemoteLog {
                 doOutput = true
                 connectTimeout = 5000
                 readTimeout = 12000
+                setRequestProperty("X-Upload-Token", TOKEN)
                 setRequestProperty("X-Filename", remoteName)
                 setRequestProperty("Content-Type", "text/plain; charset=utf-8")
                 setFixedLengthStreamingMode(body.size)
