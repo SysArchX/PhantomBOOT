@@ -591,6 +591,31 @@ else
     log_inner "aviso: systemd-udevd ausente; libinput pode nao achar dispositivos"
 fi
 
+# D-Bus do sistema: sem /run/dbus/system_bus_socket o gnome-session/phosh
+# aborta com "Failed to connect to system bus" logo depois do phoc iniciar.
+if [ ! -S /run/dbus/system_bus_socket ]; then
+    mkdir -p /run/dbus
+    DBUS_DAEMON_BIN="$(command -v dbus-daemon 2>/dev/null || true)"
+    if [ -n "$DBUS_DAEMON_BIN" ]; then
+        "$DBUS_DAEMON_BIN" --system --fork > /var/log/dbus-system.log 2>&1 || true
+        _d=0
+        while [ "$_d" -lt 30 ] && [ ! -S /run/dbus/system_bus_socket ]; do
+            sleep 0.1
+            _d=$((_d + 1))
+        done
+        if [ -S /run/dbus/system_bus_socket ]; then
+            log_inner "dbus do sistema: socket ok"
+        else
+            log_inner "aviso: dbus do sistema nao criou o socket"
+            cat /var/log/dbus-system.log 2>/dev/null | while IFS= read -r _l; do log_inner "dbus: $_l"; done
+        fi
+    else
+        log_inner "aviso: dbus-daemon ausente no imagem; gnome-session pode abortar"
+    fi
+else
+    log_inner "dbus do sistema: socket ja existente"
+fi
+
 run_session() {
     _renderer="$1"
     if [ "$_renderer" = "gles2" ]; then
