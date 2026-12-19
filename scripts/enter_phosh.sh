@@ -378,13 +378,23 @@ log "watchdog pid=$WATCHDOG_PID (segure Volume+ e Volume- por 5s para voltar ao 
 # ---------------------------------------------------------------------------
 log "iniciando sessao Phosh (WLR_BACKENDS=drm, WLR_DRM_DEVICES=/dev/dri/card0)"
 
-unshare --pid --fork --mount-proc chroot "$MNT" /bin/bash -s <<'INNER_EOF'
+# Sinal de vida durante a troca (evita "tela preta misteriosa")
+if command -v cmd >/dev/null 2>&1; then
+    cmd vibrator vibrate 120 >/dev/null 2>&1 || true
+fi
+
+cat > "$MNT/tmp/phosh-inner.sh" <<'INNER_EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 export LANG=C.UTF-8
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
+
+# Quando nao ha --mount-proc, garante /proc util dentro do PID namespace.
+if ! grep -q ' /proc proc ' /proc/mounts 2>/dev/null; then
+    mount -t proc proc /proc 2>/dev/null || true
+fi
 
 mkdir -p /run/user/1000 /run
 chown 1000:1000 /run/user/1000
@@ -448,7 +458,21 @@ kill "$SEATD_PID" 2>/dev/null || true
 wait "$SEATD_PID" 2>/dev/null || true
 exit "$SESSION_RC"
 INNER_EOF
-SESSION_RC=$?
+chmod 0755 "$MNT/tmp/phosh-inner.sh"
+
+# Compatibilidade: alguns unshare do Android (toybox/busybox) nao suportam --mount-proc.
+SESSION_RC=1
+if unshare --help 2>&1 | grep -q -e '--mount-proc'; then
+    log "usando unshare --mount-proc"
+    unshare --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+    SESSION_RC=$?
+else
+    # /proc ja foi bind-mounted no chroot; --mount-proc nao e necessario aqui.
+    log "unshare sem --mount-proc (detectado); usando fallback compativel"
+    unshare --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+    SESSION_RC=$?
+fi
+rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"
 if /system/bin/sh "$EXIT_SCRIPT" natural; then
