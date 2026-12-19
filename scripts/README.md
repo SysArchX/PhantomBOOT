@@ -65,6 +65,7 @@ Ordem do fluxo:
 10. Para o Android: `stop_and_wait` em `surfaceflinger` e nos serviços de HWComposer descobertos dinamicamente (procura por `hwcomposer`/`composer` em `init.svc.*`), grava `stopped_hwc` e `needs_surfaceflinger`. **Zygote é mantido** por padrão (parar o framework pode causar reboot em Samsung/One UI); `PHOSH_STOP_ZYGOTE=1` só para teste. Espera os FDs de DRM fecharem.
 11. Inicia `panic_button.sh` em background (grava `RUN_DIR/trigger` se o combo for detectado; `enter_phosh.sh` também monitora o trigger? — o watchdog dispara `exit_phosh.sh` diretamente).
 12. Funções `upload_file` / `send_report` para enviar relatórios à VPS.
+13a. Inicia `dbus-daemon --system` no chroot e espera `/run/dbus/system_bus_socket` antes do `phosh-session` (v1.1.7). Sem isso o `gnome-session` aborta com `Failed to connect to system bus`.
 13. Gera `/usr/local/bin/systemd-cat` wrapper no chroot: sem journald, o `systemd-cat -t phoc phoc ...` do `phosh-session` falhava com `Failed to create stream fd` e o `phoc` nunca iniciava. O wrapper descarta flags e executa o comando.
 14. Monta o script interno `$MNT/tmp/phosh-inner.sh` (executado dentro do chroot):
     - exporta `PHOSH_IN_PIDNS`; se não houver `--mount-proc`, remonta `proc` em `/proc`.
@@ -152,6 +153,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.4: `WLR_LIBINPUT_NO_DEVICES=1`; `systemd-udevd` no chroot + regra udev grupo 1004; relatório com propriedades udev e log do udevd.
 - v1.1.5: atualizador interno no app (GitHub releases) + envio automático do log no boot (`BootReceiver`).
 - v1.1.6: envio remoto com token `X-Upload-Token`; logs fora da pasta pública; servidor somente leitura no GET.
+- v1.1.7: inicia o D-Bus do sistema (`dbus-daemon --system`) no chroot antes do `phosh-session`; corrige o aborto do `gnome-session` por falta de system bus.
 
 ## Como testar/validar aqui
 

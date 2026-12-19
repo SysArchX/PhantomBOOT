@@ -88,6 +88,10 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.7
+
+- O `enter_phosh.sh` inicia o D-Bus do sistema dentro do chroot (`dbus-daemon --system`) antes do `phosh-session`. Sem ele, o `gnome-session` abortava com `Failed to connect to system bus: No such file or directory` logo depois que o `phoc` ligava a tela.
+
 ## Novidades da v1.1.6
 
 - Envio de log para a VPS protegido por token (`X-Upload-Token`): sem o token a VPS recusa (403). Os logs ficam fora da pasta pública do servidor, sem listagem e sem download público.
