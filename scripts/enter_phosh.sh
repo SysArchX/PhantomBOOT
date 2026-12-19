@@ -460,6 +460,14 @@ send_report() {
         cat /tmp/phosh-diag.txt 2>/dev/null || echo '(sem phosh-diag)'
         echo "---- processos no chroot ----"
         ps 2>/dev/null | head -40
+        if command -v udevadm >/dev/null 2>&1; then
+            echo "---- udev input ----"
+            for _e in /dev/input/event*; do
+                echo "$_e: $(udevadm info -q property -n "$_e" 2>/dev/null | grep -E '^(ID_INPUT|ID_INPUT_TOUCHSCREEN|ID_INPUT_KEY|ID_MODEL|DEVPATH)=' | tr '\n' ' ')"
+            done
+        fi
+        echo "---- udevd.log ----"
+        tail -20 /var/log/udevd.log 2>/dev/null
         echo "---- seatd.log ----"
         tail -120 /var/log/seatd.log 2>/dev/null
         echo "---- phosh-session.log ----"
@@ -550,6 +558,35 @@ chown user:video /run/seatd.sock 2>/dev/null || true
 chmod 0660 /run/seatd.sock 2>/dev/null || true
 log_inner "seatd pronto em /run/seatd.sock"
 
+# Udev dentro do chroot: o libinput so enxerga /dev/input/event* quando existe
+# banco do udev (/run/udev/data) com ID_INPUT*. O udevd do Debian roda no chroot
+# usando o /sys e o /dev (bind) do Android.
+# A regra mantem o grupo 1004 (grupo "input" do Android) para nao quebrar o
+# toque do Android depois que a sessao terminar.
+mkdir -p /etc/udev/rules.d /run/udev
+cat > /etc/udev/rules.d/99-android-input.rules <<'EOF_UD'
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="1004", MODE="0660"
+EOF_UD
+UDEVD_BIN="$(command -v systemd-udevd 2>/dev/null || true)"
+if [ -z "$UDEVD_BIN" ]; then
+    UDEVD_BIN="$(ls /lib/systemd/systemd-udevd /usr/lib/systemd/systemd-udevd 2>/dev/null | head -1)"
+fi
+if [ -n "$UDEVD_BIN" ]; then
+    "$UDEVD_BIN" --daemon > /var/log/udevd.log 2>&1 || true
+    _u=0
+    while [ "$_u" -lt 30 ] && [ ! -S /run/udev/control ]; do
+        sleep 0.1
+        _u=$((_u + 1))
+    done
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
+        udevadm settle --timeout=4 >/dev/null 2>&1 || true
+    fi
+    log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l)"
+else
+    log_inner "aviso: systemd-udevd ausente; libinput pode nao achar dispositivos"
+fi
+
 run_session() {
     _renderer="$1"
     if [ "$_renderer" = "gles2" ]; then
@@ -575,7 +612,7 @@ run_session() {
         export QT_QPA_PLATFORM=wayland
         export SDL_VIDEODRIVER=wayland
         export MOZ_ENABLE_WAYLAND=1
-        export WLR_LIBINPUT_NO_DEVICES=0
+        export WLR_LIBINPUT_NO_DEVICES=1
         exec dbus-run-session -- phosh-session
     ' >> "$_slog" 2>&1
     return $?
