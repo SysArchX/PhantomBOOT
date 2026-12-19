@@ -154,6 +154,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.5: atualizador interno no app (GitHub releases) + envio automático do log no boot (`BootReceiver`).
 - v1.1.6: envio remoto com token `X-Upload-Token`; logs fora da pasta pública; servidor somente leitura no GET.
 - v1.1.7: inicia o D-Bus do sistema (`dbus-daemon --system`) no chroot antes do `phosh-session`; corrige o aborto do `gnome-session` por falta de system bus.
+- v1.1.8: tela cheia de log no boot (mostrada pelo app antes do Phosh assumir o DRM); atualização do app com `pm install` desanexado e progresso em %/MB.
 
 ## Como testar/validar aqui
 

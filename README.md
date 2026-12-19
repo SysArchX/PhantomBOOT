@@ -88,6 +88,12 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
 
+## Novidades da v1.1.8
+
+- Tela cheia de log no boot: ao tocar em "Iniciar Dual-Boot", o app troca para uma tela preta estilo console Linux com o `boot.log` ao vivo (linhas em verde/amarelo/vermelho por tipo). Ela fica até o Phosh assumir o display; depois o carregamento é desenhado pelo próprio Phosh.
+- Atualização mais confiável: o `pm install` roda em um script desanexado (`setsid`/`nohup`), fora do processo do app. O Android mata o processo do app durante a atualização; antes o shell morria no meio e a instalação falhava no final (inclusive com o app minimizado). O resultado do `pm install` é gravado em `/data/local/tmp/phoshdualboot-update-result.txt` e mostrado na próxima abertura.
+- Download com progresso detalhado: percentual, MB baixados, MB totais e MB restantes.
+
 ## Novidades da v1.1.7
 
 - O `enter_phosh.sh` inicia o D-Bus do sistema dentro do chroot (`dbus-daemon --system`) antes do `phosh-session`. Sem ele, o `gnome-session` abortava com `Failed to connect to system bus: No such file or directory` logo depois que o `phoc` ligava a tela.
