@@ -334,20 +334,28 @@ fi
 
 SERVICES_STOPPED=1
 
-if [ -f "$RUN_DIR/needs_zygote" ]; then
-    stop_and_wait zygote
-fi
-if [ -f "$RUN_DIR/needs_zygote_secondary" ]; then
-    stop_and_wait zygote_secondary
-fi
-if [ -f "$RUN_DIR/needs_surfaceflinger" ]; then
-    stop_and_wait surfaceflinger
-fi
+# Para o compositor primeiro (libera DRM master). Mantemos zygote por padrao
+# porque parar o framework pode causar reboot em alguns Samsung/One UI.
+# Defina PHOSH_STOP_ZYGOTE=1 apenas para teste se precisar liberar mais memoria.
 if [ -s "$RUN_DIR/stopped_hwc" ]; then
     while IFS= read -r _svc; do
         [ -n "$_svc" ] || continue
         stop_and_wait "$_svc"
     done < "$RUN_DIR/stopped_hwc"
+fi
+if [ -f "$RUN_DIR/needs_surfaceflinger" ]; then
+    stop_and_wait surfaceflinger
+fi
+if [ "${PHOSH_STOP_ZYGOTE:-0}" = "1" ]; then
+    log "PHOSH_STOP_ZYGOTE=1: parando zygote (modo agressivo)"
+    if [ -f "$RUN_DIR/needs_zygote_secondary" ]; then
+        stop_and_wait zygote_secondary
+    fi
+    if [ -f "$RUN_DIR/needs_zygote" ]; then
+        stop_and_wait zygote
+    fi
+else
+    log "mantendo zygote ativo (padrao seguro); defina PHOSH_STOP_ZYGOTE=1 para modo agressivo"
 fi
 
 # Da tempo para o kernel fechar os FDs de DRM e encerrar os processos.
