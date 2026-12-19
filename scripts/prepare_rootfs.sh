@@ -126,6 +126,12 @@ set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 echo "[chroot] atualizando lista de pacotes"
+# Habilita non-free/non-free-firmware para firmware de Wi-Fi (MediaTek etc.).
+sed -i 's/ main$/ main contrib non-free non-free-firmware/' /etc/apt/sources.list 2>/dev/null || true
+for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -e "$f" ] || continue
+    sed -i 's/ main$/ main contrib non-free non-free-firmware/' "$f" 2>/dev/null || true
+done
 apt-get update
 
 echo "[chroot] instalando seatd, Mesa, evtest e utilitarios"
@@ -143,7 +149,10 @@ apt-get install -y --no-install-recommends \
     network-manager \
     wpasupplicant \
     rfkill \
-    iproute2
+    iproute2 \
+    firmware-mediatek \
+    firmware-misc-nonfree \
+    firmware-linux-nonfree
 
 # Garante os grupos usados por DRM (/dev/dri) e entrada (/dev/input).
 for grp in video input render audio; do
