@@ -44,13 +44,13 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhoshDualBoot-debug.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhoshDualBoot-1.1.13.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
 ## 3. Instalar e usar o app
 
-1. Instale `PhoshDualBoot-debug.apk`.
+1. Instale `PhoshDualBoot-1.1.13.apk`.
 2. Conceda root ao app no KernelSU.
 3. Se a imagem não existir, toque em **Configurar / Importar**:
    - selecione `.img` ou `.img.zst`;
@@ -87,6 +87,13 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 - o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
 
 Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
+
+## Novidades da v1.1.13
+
+- **Toque/artefatos**: o watchdog de botões (Volume Up/Down) agora só monitora dispositivos que tenham as teclas de volume. Antes ele lia todos os `/dev/input/event*` (inclusive o touchscreen) com `dd`/`od` para cada evento, gerando centenas de processos por segundo durante o toque e causando travamento/artefatos. Isso reduz a carga de CPU durante o uso do toque.
+- **Renderizador**: a sessão tenta o `pixman` (software, mais estável para toque) antes do `gles2`, para evitar os artefatos de renderização deste hardware.
+- **Wi-Fi**: a `wlan0` é desbloqueada (rfkill), reiniciada (down/up), o `wpa_supplicant` e o `NetworkManager` são iniciados com configuração que força o gerenciamento da interface, e os binários necessários são instalados pelo `prepare_rootfs.sh`.
+- **Áudio**: o `pulseaudio` é iniciado dentro do chroot antes da sessão; o grupo `audio` e a membership do usuário são garantidos no `prepare_rootfs.sh`.
 
 ## Novidades da v1.1.10
 

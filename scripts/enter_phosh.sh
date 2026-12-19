@@ -777,6 +777,24 @@ fi
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
 mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
+# Desbloqueia rfkill (se existir) e garante a interface wlan0 ativa.
+if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock wifi 2>/dev/null || true
+    rfkill unblock all 2>/dev/null || true
+fi
+if command -v ip >/dev/null 2>&1; then
+    ip link set wlan0 down 2>/dev/null || true
+    sleep 0.2
+    ip link set wlan0 up 2>/dev/null || true
+fi
+# Garante que o NetworkManager gerencie a wlan0 (nao a ignore por regra udev).
+mkdir -p /etc/NetworkManager/conf.d 2>/dev/null || true
+cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<'NMCONF'
+[main]
+plugins=keyfile
+[device]
+wifi.scan-rand-mac-address=no
+NMCONF
 if [ -x /usr/sbin/wpa_supplicant ]; then
     /usr/sbin/wpa_supplicant -u -s -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
     log_inner "wpa_supplicant iniciado (pid $!)"
@@ -788,6 +806,18 @@ if [ -x /usr/sbin/NetworkManager ]; then
     log_inner "NetworkManager iniciado (pid $!)"
 else
     log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
+fi
+# Audio (PulseAudio) dentro do chroot, para o Phosh ter som.
+if command -v pulseaudio >/dev/null 2>&1; then
+    # Garante o grupo audio e membership do user.
+    getent group audio >/dev/null 2>&1 || groupadd --system audio 2>/dev/null || true
+    usermod -aG audio user 2>/dev/null || true
+    mkdir -p /run/user/1000/pulse 2>/dev/null || true
+    chown -R 1000:1000 /run/user/1000 2>/dev/null || true
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1' >/var/log/pulse.log 2>&1 || true
+    log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
+else
+    log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
 fi
 
 # phoc.ini: força 60 Hz no painel DSI-1 (reduz carga do renderer por software).
@@ -925,29 +955,30 @@ _start_watchdog() {
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-run_session gles2
+# Tenta pixman primeiro (software, mais estavel para toque; evita artefatos do gles2 neste hardware).
+run_session pixman
 SESSION_RC=$?
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 _end=$(date +%s 2>/dev/null || echo 0)
-log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC, $((_end - _start))s)"
-tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
-send_report "gles2"
+log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC, $((_end - _start))s)"
+tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
+send_report "pixman"
 
 if [ -f /tmp/phosh-timeout ]; then
-    log_inner "watchdog de inicio disparou; nao vou tentar pixman"
+    log_inner "watchdog de inicio disparou; nao vou tentar gles2"
 else
-    # Se o GLES2 falhou rapido (sem render node/EGL), tenta o renderer pixman.
+    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
     if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
-        log_inner "tentando novamente com renderer pixman (software)"
+        log_inner "tentando novamente com renderer gles2"
         _start_watchdog
-        run_session pixman
+        run_session gles2
         SESSION_RC=$?
         kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
         wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
-        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
-        send_report "pixman"
+        log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
+        send_report "gles2"
     fi
 fi
 
