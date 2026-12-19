@@ -41,8 +41,8 @@ Todos vêm de variáveis com padrão (o app não passa nada; usa os padrões):
 
 ## Relatório remoto (VPS)
 
-- URL: `http://163.176.170.31:8080/` (variável `PHOSH_REPORT_URL`). O servidor é um `python3 -m http.server`-like (SimpleHTTP) que aceita POST/PUT e grava em `uploads/<timestamp>-<X-Filename>`; ele também serve a listagem de arquivos (imagens e APKs).
-- Cabeçalho: `X-Filename: <nome>.log`.
+- URL: `http://163.176.170.31:8080/` (variável `PHOSH_REPORT_URL`). O servidor aceita POST/PUT somente com o cabeçalho `X-Upload-Token` (token embutido em `REPORT_TOKEN`, o mesmo de `RemoteLog.TOKEN`; variável `PHOSH_REPORT_TOKEN` sobrescreve) e grava os logs fora da pasta pública, em `/home/lazaro/phosh-private/uploads/<timestamp>-<X-Filename>`. O GET serve somente arquivos permitidos (APK, imagens, scripts), sem listagem.
+- Cabeçalhos: `X-Upload-Token` e `X-Filename: <nome>.log`.
 - `REPORT_ID` = `phoshdualboot-<modelo>_<data-hora>` (`PHOSH_REPORT_ID` sobrescreve).
 - `enter_phosh.sh` envia relatório do chroot ao final (`$MNT/tmp/phosh-report/android-session-end.txt`, tag `session-end`) tentando `curl` e depois `busybox wget` dentro do chroot.
 - O app Android (`RemoteLog.kt` / `LogReporter.kt`) também envia `boot.log` + logs + `dmesg`. O script faz upload próprio para funcionar mesmo se o app morrer.
@@ -151,6 +151,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.3: remove varredura `/proc/*/fd`; lock de exit morto reciclado na hora.
 - v1.1.4: `WLR_LIBINPUT_NO_DEVICES=1`; `systemd-udevd` no chroot + regra udev grupo 1004; relatório com propriedades udev e log do udevd.
 - v1.1.5: atualizador interno no app (GitHub releases) + envio automático do log no boot (`BootReceiver`).
+- v1.1.6: envio remoto com token `X-Upload-Token`; logs fora da pasta pública; servidor somente leitura no GET.
 
 ## Como testar/validar aqui
 
