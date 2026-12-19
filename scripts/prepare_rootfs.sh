@@ -137,10 +137,16 @@ apt-get install -y --no-install-recommends \
     evtest \
     mesa-utils \
     xwayland \
-    ca-certificates
+    ca-certificates \
+    pulseaudio \
+    alsa-utils \
+    network-manager \
+    wpasupplicant \
+    rfkill \
+    iproute2
 
 # Garante os grupos usados por DRM (/dev/dri) e entrada (/dev/input).
-for grp in video input render; do
+for grp in video input render audio; do
     if ! getent group "$grp" >/dev/null; then
         groupadd --system "$grp"
     fi
@@ -155,7 +161,7 @@ if ! getent passwd user >/dev/null; then
     echo "[chroot] usuario user criado com UID/GID 1000"
 fi
 
-usermod -aG video,input,render user
+usermod -aG video,input,render,audio user
 
 echo "[chroot] grupos do usuario:"
 id user

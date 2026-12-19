@@ -137,12 +137,47 @@ watch_device() {
 
 rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp "$TRIGGER" 2>/dev/null || true
 
+# So monitora dispositivos que tenham as teclas de volume (bits 114/115 em
+# capabilities/key). Isso evita ler o touchscreen a cada toque (que gerava
+# centenas de dd/od por segundo e travava a tela) e reduz carga de CPU.
+_cap_has_volkey() {
+    _cf="$1"
+    [ -r "$_cf" ] || return 1
+    set -- $(cat "$_cf" 2>/dev/null)
+    # bits 114 e 115 ficam na 4a palavra de 32 bits (indice 3, 0-based).
+    [ $# -ge 4 ] || return 1
+    eval "_w=\${4}"
+    _v=$(( 16#$_w ))
+    [ $(( (_v >> 18) & 1 )) -eq 1 ] && return 0
+    [ $(( (_v >> 19) & 1 )) -eq 1 ] && return 0
+    return 1
+}
+
 _started=0
 for _dev in /dev/input/event*; do
     [ -c "$_dev" ] || continue
+    _evname="${_dev##*/}"
+    if ! _cap_has_volkey "/sys/class/input/$_evname/device/capabilities/key"; then
+        continue
+    fi
     watch_device "$_dev" &
     _started=$((_started + 1))
 done
+
+# Fallback: se nenhum dispositivo teve as bits (formato diferente), monitora
+# os que tem 'key'/'button'/'gpio' no nome.
+if [ "$_started" -eq 0 ]; then
+    for _dev in /dev/input/event*; do
+        [ -c "$_dev" ] || continue
+        _nm="$(cat /sys/class/input/${_dev##*/}/device/name 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+        case "$_nm" in
+            *key*|*button*|*gpio*)
+                watch_device "$_dev" &
+                _started=$((_started + 1))
+                ;;
+        esac
+    done
+fi
 
 if [ "$_started" -eq 0 ]; then
     log "ERRO: nenhum device /dev/input/event* legivel"
