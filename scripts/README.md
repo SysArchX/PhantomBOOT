@@ -73,6 +73,8 @@ Ordem do fluxo:
     - `rm -f /run/seatd.sock*`, sockets Wayland antigos.
     - inicia `SEATD_VTBOUND=0 seatd -u user -g video` (Android não tem VTs; socket fixo `/run/seatd.sock`); espera até 5 s pelo socket; `chown user:video`, `chmod 0660`. Se falhar, envia relatório `seatd-falhou` e sai.
     - inicia `systemd-udevd --daemon` (procura em PATH, `/lib/systemd/systemd-udevd`, `/usr/lib/systemd/systemd-udevd`), espera `/run/udev/control`, escreve a regra `SUBSYSTEM=="input", KERNEL=="event*", GROUP="1004", MODE="0660"` (grupo 1004 é o `input` do Android — não quebrar o toque do Android depois), roda `udevadm trigger --subsystem-match=input --action=add` e `udevadm settle --timeout=4`. O libinput só enxerga `/dev/input/event*` com o banco `/run/udev/data` (`ID_INPUT*`).
+    - **Fallback do udev (v1.1.9)**: se `/run/udev/data/c13:*` continuar vazio, `seed_udev_db` usa `udevadm test-builtin input_id /sys/class/input/eventN` (ou heurística por capacidades) para gravar o banco manualmente com `ID_INPUT*` e `ID_SEAT=seat0`; depois confere `udevadm info -q property` e, se o `user` não consegue ler/escrever o evento, aplica `chmod 0666` (o dono/modo original é salvo em `$RUN_DIR/input_modes` e restaurado pelo `exit_phosh.sh`).
+    - **Tela sempre ligada (v1.1.9)**: `_prepare_user_settings` roda `gsettings` como `user` (`dbus-run-session`) para `idle-delay=0`, `lock-enabled=false`, `idle-activation-enabled=false`, `idle-dim=false`, `sleep-inactive-ac-timeout=0`.
     - `run_session <renderer>`:
       - `su -s /bin/bash user -c '...'` com `HOME=/home/user`, `XDG_RUNTIME_DIR=/run/user/1000`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=Phosh:GNOME`, `LIBSEAT_BACKEND=seatd`, `WLR_BACKENDS=drm,libinput`, `WLR_DRM_DEVICES=/dev/dri/card0`, `WLR_RENDERER=<renderer>`, `WLR_LIBINPUT_NO_DEVICES=1`, `WLR_RENDERER_ALLOW_SOFTWARE=1`.
       - O redirecionamento do log (`>> /var/log/phosh-session.log`) é feito **pelo root, fora do `su`** (v1.1.2 corrigiu `Permission denied` que impedia a sessão de iniciar).
@@ -89,7 +91,7 @@ Ordem do fluxo:
 
 Variáveis úteis: `PHOSH_IMG`, `PHOSH_BASE`, `PHOSH_MNT`, `PHOSH_STOP_ZYGOTE`, `PHOSH_START_TIMEOUT`, `PHOSH_REPORT_URL`, `PHOSH_REPORT_ID`, `PHOSH_REBOOT_FALLBACK` (lido pelo exit).
 
-## `exit_phosh.sh` (313 linhas)
+## `exit_phosh.sh` (326 linhas)
 
 Uso: `/system/bin/sh /data/local/linux/scripts/exit_phosh.sh [motivo]` (motivo padrão `manual`; `enter` usa `natural`; panic usa `panic-button`).
 
@@ -97,7 +99,7 @@ Uso: `/system/bin/sh /data/local/linux/scripts/exit_phosh.sh [motivo]` (motivo p
 2. `kill_watchdog` (mata `panic_button.sh` e leitores de `/dev/input`) e `kill_chroot_processes` (mata processos com root do chroot em `$MNT`).
 3. Desmonta em ordem reversa: `AndroidDownloads` → `/sys` → `/proc` → `/dev/pts` → `/dev` → `$MNT`, com retry (`unmount_with_retry`); `sync`.
 4. Libera loop device lido de `$RUN_DIR/loop`; fallback varre `losetup -a` procurando `($IMG)`; remove `$RUN_DIR/loop`.
-5. Religa os serviços gráficos do Android:
+5. Religa os serviços gráficos do Android (antes, restaura dono/modo originais de `/dev/input/event*` a partir de `$RUN_DIR/input_modes`, gravado pelo `enter_phosh.sh` na v1.1.9):
    - os HWC anotados em `$RUN_DIR/stopped_hwc` (ordem do arquivo);
    - `surfaceflinger` se `needs_surfaceflinger` existir, ou se não houver estado salvo e ele não estiver `running`;
    - `zygote_secondary` se `needs_zygote_secondary`; `zygote` se `needs_zygote` ou se não estiver `running` e não houver `needs_surfaceflinger`.
@@ -155,6 +157,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.6: envio remoto com token `X-Upload-Token`; logs fora da pasta pública; servidor somente leitura no GET.
 - v1.1.7: inicia o D-Bus do sistema (`dbus-daemon --system`) no chroot antes do `phosh-session`; corrige o aborto do `gnome-session` por falta de system bus.
 - v1.1.8: tela cheia de log no boot (mostrada pelo app antes do Phosh assumir o DRM); atualização do app com `pm install` desanexado e progresso em %/MB.
+- v1.1.9: banco udev semeado manualmente quando o udevd do chroot não gera `/run/udev/data` (corrige o Phosh sem toque); libera acesso do user a `/dev/input/event*` com restauração no exit; `idle-delay=0` e bloqueio/suspensão desligados; diagnóstico de input no relatório.
 
 ## Como testar/validar aqui
 
