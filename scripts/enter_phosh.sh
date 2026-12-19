@@ -226,6 +226,16 @@ mount --bind /sys "$MNT/sys" 2>/dev/null || mount -o bind /sys "$MNT/sys" \
     || die "falha no bind de /sys"
 MOUNTED_SYS=1
 
+# Firmware do Android (Wi-Fi/Bluetooth) disponivel no chroot.
+if [ -d /vendor/firmware ]; then
+    mkdir -p "$MNT/vendor/firmware" 2>/dev/null || true
+    mount --bind /vendor/firmware "$MNT/vendor/firmware" 2>/dev/null || mount -o bind /vendor/firmware "$MNT/vendor/firmware" 2>/dev/null || true
+fi
+if [ -d /vendor/etc ]; then
+    mkdir -p "$MNT/vendor/etc" 2>/dev/null || true
+    mount --bind /vendor/etc "$MNT/vendor/etc" 2>/dev/null || mount -o bind /vendor/etc "$MNT/vendor/etc" 2>/dev/null || true
+fi
+
 # /dev/shm dedicado para buffers wl_shm do Wayland (evita travamento apos ~5 min).
 mkdir -p "$MNT/dev/shm" 2>/dev/null || true
 if ! mountpoint -q "$MNT/dev/shm" 2>/dev/null; then
@@ -268,6 +278,94 @@ fi
 
 # Runtime do usuario e socket do seatd ficam no proprio rootfs.
 mkdir -p "$MNT/run/user/1000" "$MNT/tmp"
+
+# Instala UCM (Use Case Manager) para audio MT6789/MT6366 (alto-falante).
+_UCM="$MNT/usr/share/alsa/ucm2/MediaTek/mt6789-mt6366"
+mkdir -p "$_UCM" "$MNT/etc/alsa/conf.d" 2>/dev/null || true
+cat > "$_UCM/mt6789-mt6366.conf" <<'UCMCONF'
+Syntax 4
+LibraryConfig.tablet.SubstiConfig {
+    pcm.tablet_speaker {
+        type hw
+        card "${CardId}"
+        device 0
+        drain_silence 0
+    }
+}
+SectionUseCase."HiFi" {
+    File "/MediaTek/mt6789-mt6366/HiFi.conf"
+    Comment "Tablet speakers and microphone"
+}
+BootSequence [
+    cset "name='Ext_Speaker_Amp Switch' off"
+    cset "name='LOL Mux' Open"
+    cset "name='HPL Mux' Open"
+    cset "name='HPR Mux' Open"
+    cset "name='RCV Mux' Open"
+]
+UCMCONF
+cat > "$_UCM/HiFi.conf" <<'UCMHIFI'
+SectionVerb {
+    EnableSequence [
+        cset "name='ADDA_DL_CH1 DL1_CH1' on"
+        cset "name='ADDA_DL_CH2 DL1_CH2' on"
+        cset "name='ADDA_UL_Mux' MTKAIF"
+        cset "name='Mic Type Mux' ACC"
+        cset "name='PGA1 Volume' 4"
+        cset "name='PGA2 Volume' 4"
+        cset "name='PGA L Mux' AIN0"
+        cset "name='PGA R Mux' AIN0"
+        cset "name='ADC L Mux' Left Preamplifier"
+        cset "name='ADC R Mux' Right Preamplifier"
+        cset "name='UL1_CH1 ADDA_UL_CH1' on"
+        cset "name='UL1_CH2 ADDA_UL_CH2' on"
+    ]
+    DisableSequence [
+        cset "name='ADDA_DL_CH1 DL1_CH1' off"
+        cset "name='ADDA_DL_CH2 DL1_CH2' off"
+        cset "name='UL1_CH1 ADDA_UL_CH1' off"
+        cset "name='UL1_CH2 ADDA_UL_CH2' off"
+    ]
+    Value { TQ "HiFi" }
+}
+SectionDevice."Speaker" {
+    Comment "Tablet speakers"
+    EnableSequence [
+        cset "name='Headset Volume' 10,10"
+        cset "name='DAC In Mux' Normal Path"
+        cset "name='LOL Mux' Open"
+        cset "name='HPL Mux' LoudSPK Playback"
+        cset "name='HPR Mux' LoudSPK Playback"
+        cset "name='Ext_Speaker_Amp Switch' on"
+    ]
+    DisableSequence [
+        cset "name='Ext_Speaker_Amp Switch' off"
+        cset "name='HPL Mux' Open"
+        cset "name='HPR Mux' Open"
+        cset "name='LOL Mux' Open"
+    ]
+    Value {
+        PlaybackPriority 200
+        PlaybackPCM "tablet_speaker"
+        PlaybackChannels 2
+        PlaybackRate 48000
+    }
+}
+SectionDevice."Mic" {
+    Comment "Internal microphone"
+    Value {
+        CapturePriority 100
+        CapturePCM "hw:${CardId},9"
+        CaptureChannels 2
+        CaptureRate 48000
+    }
+}
+UCMHIFI
+# Links conf.d para o driver mt6789-mt6366.
+for _n in mt6789-mt6366; do
+    mkdir -p "$MNT/usr/share/alsa/ucm2/conf.d/mt6789-mt6366" 2>/dev/null || true
+    ln -sf "../../MediaTek/mt6789-mt6366/mt6789-mt6366.conf" "$MNT/usr/share/alsa/ucm2/conf.d/mt6789-mt6366/$_n.conf" 2>/dev/null || true
+done
 chown 1000:1000 "$MNT/run/user/1000" 2>/dev/null \
     || die "chown 1000:1000 em /run/user/1000 falhou (uid 1000 existe na imagem?)"
 chmod 0700 "$MNT/run/user/1000" || die "chmod 0700 em /run/user/1000 falhou"
@@ -1031,16 +1129,22 @@ _start_watchdog() {
     echo on > /tmp/phosh-output.state 2>/dev/null || true
     _toggle_output() {
         _lock=/tmp/phosh-power.lock
-        while ! mkdir "$_lock" 2>/dev/null; do sleep 0.1; done
+        while ! mkdir "$_lock" 2>/dev/null; do
+            if [ -d "$_lock" ]; then
+                _age=$(( $(date +%s 2>/dev/null || echo 0) - $(stat -c %Y "$_lock" 2>/dev/null || echo 0) ))
+                [ "$_age" -gt 2 ] && rmdir "$_lock" 2>/dev/null || true
+            fi
+            sleep 0.1
+        done
         _state=/tmp/phosh-output.state
         [ -f "$_state" ] || echo on > "$_state"
         _cur=$(cat "$_state" 2>/dev/null)
         if [ "$_cur" = "on" ]; then
             echo off > "$_state"
-            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1
+            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1 || { sleep 0.5; su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1; }
         else
             echo on > "$_state"
-            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on' >/tmp/wlr-power.log 2>&1
+            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' >/tmp/wlr-power.log 2>&1 || { sleep 0.5; su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' >/tmp/wlr-power.log 2>&1; }
         fi
         rmdir "$_lock" 2>/dev/null || true
     }
@@ -1064,7 +1168,7 @@ _start_watchdog() {
         (
             while :; do
                 set -- $(dd if="$_dev" bs=24 count=1 2>/dev/null | od -An -tx1 -v)
-                [ $# -eq 24 ] || break
+                [ $# -eq 24 ] || { sleep 0.1; continue; }
                 _type=$((0x${17}+0x${18}*256))
                 [ "$_type" -eq 1 ] || continue
                 _code=$((0x${19}+0x${20}*256))
