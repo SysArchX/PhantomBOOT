@@ -12,6 +12,8 @@ O Phosh assume diretamente `/dev/dri/card0` via `WLR_BACKENDS=drm`, enquanto a O
 - `scripts/panic_button.sh`: watchdog de retorno por botões físicos.
 - `android-app/`: aplicativo Kotlin + Jetpack Compose + Material 3 (Dynamic Color) + libsu.
 - `build_apk.sh`: compila o APK debug.
+- `scripts/README.md`: documentação técnica completa dos scripts (fluxo, arquivos de estado, armadilhas).
+- `android-app/README.md`: documentação técnica completa do app (arquivos, UI, build, release).
 
 ## Requisitos
 
@@ -85,6 +87,12 @@ A partir da v1.1.0, o app envia o log para a VPS automaticamente:
 - o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
 
 Destino: `POST http://163.176.170.31:8080/` com o cabeçalho `X-Filename: phoshdualboot-...log`. Os arquivos são gravados em `uploads/` na VPS.
+
+## Novidades da v1.1.5
+
+- Atualização pelo próprio app: **Verificar atualização** consulta a última release no GitHub (`SysArchX/PhoshDualBoot`), baixa o APK e instala com root (`pm install -r -d`).
+- Envio automático do log ao ligar o aparelho: o `BootReceiver` espera a internet (até 15 min) e envia o relatório do último boot para a VPS, mesmo depois de um reboot forçado.
+- A versão atual aparece na tela inicial, ao lado do crédito.
 
 ## Correções da v1.1.4
 

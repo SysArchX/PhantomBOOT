@@ -63,6 +63,38 @@ object LogReporter {
         }, "PhoshLogReporter").apply { isDaemon = true }.start()
     }
 
+    /**
+     * Chamado pelo BootReceiver ao ligar o aparelho: espera a internet
+     * (ate 15 min) e envia o relatorio do ultimo boot para a VPS.
+     */
+    fun uploadOnBoot(context: Context) {
+        val app = context.applicationContext
+        Thread({
+            try {
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val deadline = System.currentTimeMillis() + 15 * 60 * 1000L
+                while (System.currentTimeMillis() < deadline) {
+                    val online = try {
+                        cm.activeNetwork != null
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (online) {
+                        val report = RootManager.collectReport()
+                        if (report.isNotBlank()) {
+                            val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                            if (RemoteLog.upload("phoshdualboot-boot-$ts.log", report)) {
+                                break
+                            }
+                        }
+                    }
+                    Thread.sleep(8000)
+                }
+            } catch (_: Throwable) {
+            }
+        }, "PhoshLogBoot").apply { isDaemon = true }.start()
+    }
+
     /** Chamado ao abrir o app: envia o ultimo log se ainda nao foi enviado. */
     fun uploadPendingIfChanged(context: Context) {
         val app = context.applicationContext
