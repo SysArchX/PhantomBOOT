@@ -148,6 +148,7 @@ apt-get install -y --no-install-recommends \
     pulseaudio \
     alsa-utils \
     network-manager \
+    isc-dhcp-client \
     wpasupplicant \
     rfkill \
     iproute2 \
