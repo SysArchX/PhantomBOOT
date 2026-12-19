@@ -956,6 +956,7 @@ run_session() {
         export SDL_VIDEODRIVER=wayland
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
+        export GSK_RENDERER=cairo
         if command -v nice >/dev/null 2>&1; then
             exec nice -n -10 dbus-run-session -- phosh-session
         else
