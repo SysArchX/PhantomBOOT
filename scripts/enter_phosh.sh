@@ -438,6 +438,10 @@ chown user:video /run/seatd.sock 2>/dev/null || true
 chmod 0660 /run/seatd.sock 2>/dev/null || true
 log_inner "seatd pronto em /run/seatd.sock"
 
+# Captura logs da sessao para diagnostico
+mkdir -p /var/log /run
+touch /var/log/phosh-session.log /var/log/seatd.log
+
 su -s /bin/bash user -c '
 export HOME=/home/user
 export USER=user
@@ -449,10 +453,19 @@ export LIBSEAT_BACKEND=seatd
 export WLR_BACKENDS=drm
 export WLR_DRM_DEVICES=/dev/dri/card0
 export NO_AT_BRIDGE=1
-exec dbus-run-session -- phosh-session
+export QT_QPA_PLATFORM=wayland
+export SDL_VIDEODRIVER=wayland
+export MOZ_ENABLE_WAYLAND=1
+# ajuda em alguns dispositivos/ambientes sem /dev/tty
+export WLR_LIBINPUT_NO_DEVICES=0
+exec dbus-run-session -- phosh-session > /var/log/phosh-session.log 2>&1
 '
 SESSION_RC=$?
 log_inner "phosh-session terminou (rc=$SESSION_RC)"
+log_inner "--- seatd.log (tail) ---"
+tail -60 /var/log/seatd.log 2>/dev/null || true
+log_inner "--- phosh-session.log (tail) ---"
+tail -120 /var/log/phosh-session.log 2>/dev/null || true
 
 kill "$SEATD_PID" 2>/dev/null || true
 wait "$SEATD_PID" 2>/dev/null || true
@@ -519,6 +532,10 @@ case "$_unshare_mode" in
         SESSION_RC=$?
         ;;
 esac
+# Copia logs para fora do chroot (facil de coletar pelo diag)
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+cp -f "$MNT/var/log/seatd.log" "$RUN_DIR/seatd.log" 2>/dev/null || true
+cp -f "$MNT/var/log/phosh-session.log" "$RUN_DIR/phosh-session.log" 2>/dev/null || true
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"
