@@ -820,6 +820,11 @@ else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
 fi
 
+# Evita o console/blanking do kernel desligar o display de forma irrecuperavel.
+if command -v setterm >/dev/null 2>&1; then
+    setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
+fi
+
 # phoc.ini: força 60 Hz no painel DSI-1 (reduz carga do renderer por software).
 mkdir -p /home/user/.config/phoc 2>/dev/null || true
 cat > /home/user/phoc.ini <<'PHOCINI'
@@ -843,6 +848,7 @@ _prepare_user_settings() {
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing
+                gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothing
                 gsettings set org.gnome.desktop.lockdown disable-lock-screen true
                 gsettings set org.gnome.desktop.interface enable-animations false
             "
