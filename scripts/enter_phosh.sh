@@ -835,6 +835,11 @@ else
     log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
 # Audio (PulseAudio) dentro do chroot, para o Phosh ter som.
+# Ajusta permissoes do ALSA para o grupo audio do Debian.
+if [ -d /dev/snd ]; then
+    chown -R root:audio /dev/snd 2>/dev/null || true
+    chmod -R 660 /dev/snd/* 2>/dev/null || true
+fi
 if command -v pulseaudio >/dev/null 2>&1; then
     # Garante o grupo audio e membership do user.
     getent group audio >/dev/null 2>&1 || groupadd --system audio 2>/dev/null || true
@@ -942,6 +947,7 @@ run_session() {
         export WLR_RENDERER='"$_renderer"'
         export WLR_RENDERER_ALLOW_SOFTWARE=1
         export WLR_DRM_NO_MODIFIERS=1
+        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
         export WLR_DRM_NO_ATOMIC=1
         export WLR_NO_HARDWARE_CURSORS=1
         export WLR_DEBUG=error
@@ -1075,32 +1081,32 @@ _POWER_WATCHER_PID=$!
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta gles2 primeiro (GPU, mais fluido); cai para pixman se falhar.
-run_session gles2
+# Tenta pixman primeiro (software, mais estavel; evita chuviscos do gles2 neste hardware).
+run_session pixman
 SESSION_RC=$?
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 kill "$_POWER_WATCHER_PID" 2>/dev/null || true
 wait "$_POWER_WATCHER_PID" 2>/dev/null || true
 _end=$(date +%s 2>/dev/null || echo 0)
-log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC, $((_end - _start))s)"
-tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao: $_l"; done
-send_report "gles2"
+log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC, $((_end - _start))s)"
+tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
+send_report "pixman"
 
 if [ -f /tmp/phosh-timeout ]; then
-    log_inner "watchdog de inicio disparou; nao vou tentar pixman"
+    log_inner "watchdog de inicio disparou; nao vou tentar gles2"
 else
-    # Se o gles2 falhou rapido, tenta o renderer pixman como alternativa.
+    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
     if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
-        log_inner "tentando novamente com renderer pixman"
+        log_inner "tentando novamente com renderer gles2"
         _start_watchdog
-        run_session pixman
+        run_session gles2
         SESSION_RC=$?
         kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
         wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
-        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
-        send_report "pixman"
+        log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
+        send_report "gles2"
     fi
 fi
 
