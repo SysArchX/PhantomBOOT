@@ -463,30 +463,54 @@ chmod 0755 "$MNT/tmp/phosh-inner.sh"
 # Compatibilidade: unshare varia muito no Android (toybox/busybox/util-linux).
 # Tentamos modos em ordem de preferencia; /proc ja esta bind-mounted no chroot.
 SESSION_RC=1
-_unshare_mode=""
-if unshare --help 2>&1 | grep -q -e '--mount-proc'; then
-    _unshare_mode="pid-fork-mountproc"
-elif unshare --pid --fork true >/dev/null 2>&1; then
-    _unshare_mode="pid-fork"
-elif unshare --pid true >/dev/null 2>&1; then
-    _unshare_mode="pid"
-else
-    _unshare_mode="none"
+UNSHARE_BIN=""
+UNSHARE_PREFIX=""
+# Prefere busybox unshare quando disponivel (toybox pode rejeitar flags).
+if command -v busybox >/dev/null 2>&1 && busybox unshare --help >/dev/null 2>&1; then
+    UNSHARE_BIN="busybox"
+    UNSHARE_PREFIX="busybox unshare"
+elif command -v unshare >/dev/null 2>&1; then
+    UNSHARE_BIN="unshare"
+    UNSHARE_PREFIX="unshare"
 fi
-log "modo unshare selecionado: $_unshare_mode"
+
+_unshare_mode="none"
+if [ -n "$UNSHARE_PREFIX" ]; then
+    if $UNSHARE_PREFIX --help 2>&1 | grep -q -e '--mount-proc' && $UNSHARE_PREFIX --pid --fork --mount-proc /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        _unshare_mode="pid-fork-mountproc"
+    elif $UNSHARE_PREFIX --pid --fork /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        _unshare_mode="pid-fork"
+    elif $UNSHARE_PREFIX -p -f /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        _unshare_mode="pid-fork-short"
+    elif $UNSHARE_PREFIX --pid /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        _unshare_mode="pid"
+    elif $UNSHARE_PREFIX -p /system/bin/sh -c 'exit 0' >/dev/null 2>&1; then
+        _unshare_mode="pid-short"
+    else
+        _unshare_mode="none"
+    fi
+fi
+log "unshare selecionado: ${UNSHARE_PREFIX:-nenhum}; modo=$_unshare_mode"
 
 case "$_unshare_mode" in
     pid-fork-mountproc)
-        unshare --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        $UNSHARE_PREFIX --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-fork)
-        unshare --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        $UNSHARE_PREFIX --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+    pid-fork-short)
+        $UNSHARE_PREFIX -p -f chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid)
-        # sem --fork: executa o chroot diretamente no novo PID namespace
-        unshare --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        $UNSHARE_PREFIX --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        SESSION_RC=$?
+        ;;
+    pid-short)
+        $UNSHARE_PREFIX -p chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     none)
