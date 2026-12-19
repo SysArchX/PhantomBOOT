@@ -229,7 +229,7 @@ MOUNTED_SYS=1
 # /dev/shm dedicado para buffers wl_shm do Wayland (evita travamento apos ~5 min).
 mkdir -p "$MNT/dev/shm" 2>/dev/null || true
 if ! mountpoint -q "$MNT/dev/shm" 2>/dev/null; then
-    if mount -t tmpfs -o size=512M,mode=1777 tmpfs "$MNT/dev/shm" 2>/dev/null; then
+    if mount -t tmpfs -o size=512M,mode=1777,noatime tmpfs "$MNT/dev/shm" 2>/dev/null; then
         MOUNTED_SHM=1
         log "dev/shm montado como tmpfs (512M)"
     else
@@ -448,6 +448,12 @@ log "Android grafico parado; DRM/KMS livre para o Phosh"
 # Wakelock do kernel: impede deep sleep enquanto o zygote esta parado.
 echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
 log "wakelock do kernel adquirido: phosh_dualboot"
+
+# Modo performance: prioriza responsividade da UI (Phosh/pixman).
+for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    [ -w "$_g" ] && echo performance > "$_g" 2>/dev/null || true
+done
+log "cpufreq governor: performance"
 
 # Libera a interface wlan0 do Android para uso pelo Debian (Phosh/Wi-Fi).
 log "liberando wlan0 do Android (supplicant)"
@@ -894,12 +900,17 @@ run_session() {
         export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
         export WLR_DRM_NO_ATOMIC=1
         export WLR_NO_HARDWARE_CURSORS=1
+        export WLR_DEBUG=error
         export NO_AT_BRIDGE=1
         export QT_QPA_PLATFORM=wayland
         export SDL_VIDEODRIVER=wayland
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
-        exec dbus-run-session -- phosh-session
+        if command -v nice >/dev/null 2>&1; then
+            exec nice -n -10 dbus-run-session -- phosh-session
+        else
+            exec dbus-run-session -- phosh-session
+        fi
     ' >> "$_slog" 2>&1
     _rc=$?
     kill "$_syncpid" 2>/dev/null || true
