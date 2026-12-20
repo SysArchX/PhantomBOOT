@@ -44,7 +44,7 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.30.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.31.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
@@ -94,6 +94,16 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Wi-Fi: interface dinâmica, NM gerenciando, wpa_supplicant nl80211, rfkill.
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
+
+## Novidades da v1.1.31
+
+- Renderização: 90 Hz nativo (phoc.ini), scale 2.25, Mesa llvmpipe multi-thread (LP_NUM_THREADS=6) com gles2 primeiro e pixman fallback.
+- Notch: CSS com padding superior no phosh-top-panel para relógio/ícones abaixo da câmera.
+- Botão power: controle via backlight sysfs (sem wlr-randr), bloqueio de touchscreen, wakelock e /dev/shm tmpfs 512M.
+- Wi-Fi: não para Connsys/WMT, apenas wpa_supplicant; sockets limpos; bind de firmware; NM gerenciando wlan0.
+- Áudio: UCM mt6789-mt6366 (HiFi/Speaker), /dev/snd 0666, sink ALSA real como padrão.
+- Diagnóstico remoto: endpoints /remote/*, scripts/vps_remote_cli.sh, RemoteDiagService no app com notificação e confirmação.
+- Versão 1.1.31 (versionCode 43).
 
 ## Novidades da v1.1.30
 

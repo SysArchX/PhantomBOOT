@@ -21,20 +21,20 @@ mkdir -p "$RUN_DIR" 2>/dev/null || exit 1
 log() { printf '[%s] [remote] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
 upload_output() {
-    _file="$1"; _name="$2"
+    _file="$1"; _name="$2"; _url="${3:-$VPS_URL}"
     [ -s "$_file" ] || return 0
     if command -v curl >/dev/null 2>&1; then
         curl -sS --max-time 30 -X POST \
             -H "X-Upload-Token: $REPORT_TOKEN" \
             -H "X-Filename: $_name" \
-            --data-binary "@$_file" "$VPS_URL" >/dev/null 2>&1
+            --data-binary "@$_file" "$_url" >/dev/null 2>&1
         return $?
     fi
     if command -v wget >/dev/null 2>&1; then
         wget -q -T 30 -O /dev/null \
             --header="X-Upload-Token: $REPORT_TOKEN" \
             --header="X-Filename: $_name" \
-            --post-file="$_file" "$VPS_URL" >/dev/null 2>&1
+            --post-file="$_file" "$_url" >/dev/null 2>&1
         return $?
     fi
     return 1
@@ -48,11 +48,11 @@ while :; do
     if command -v curl >/dev/null 2>&1; then
         _code="$(curl -sS -o "$_tmp" -w '%{http_code}' --max-time 10 \
             -H "X-Upload-Token: $REPORT_TOKEN" \
-            "$VPS_URL""command?device=$DEVICE_ID" 2>/dev/null || echo 000)"
+            "$VPS_URL""remote/pending?device=$DEVICE_ID" 2>/dev/null || echo 000)"
     elif command -v wget >/dev/null 2>&1; then
-        if wget -q -T 10 -O "$_tmp" \
+        if         wget -q -T 10 -O "$_tmp" \
             --header="X-Upload-Token: $REPORT_TOKEN" \
-            "$VPS_URL""command?device=$DEVICE_ID" >/dev/null 2>&1; then
+            "$VPS_URL""remote/pending?device=$DEVICE_ID" >/dev/null 2>&1; then
             _code=200
         else
             _code=000
@@ -82,7 +82,7 @@ while :; do
         rm -f "$_tmpout" 2>/dev/null || true
 
         _remote_name="phoshdualboot-cmd-$_cmd_id.log"
-        if upload_output "$_out" "$_remote_name"; then
+        if upload_output "$_out" "$_remote_name" "$VPS_URL/remote/result/$_cmd_id"; then
             log "comando $_cmd_id executado e enviado"
         else
             log "aviso: falha ao enviar saida do comando $_cmd_id"
