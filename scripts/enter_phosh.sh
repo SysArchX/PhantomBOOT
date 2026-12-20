@@ -558,14 +558,10 @@ settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || t
 device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true
 log "wakelock do kernel adquirido: phosh_dualboot (autosleep off, phantom killer off)"
 
-# Libera hardware (Wi-Fi, audio) do Android para o Debian.
-stop wificond 2>/dev/null || true
-stop wifi 2>/dev/null || true
+# Libera hardware (audio) do Android para o Debian.
+# Nao para Connsys/WMT (wmt_launcher/conninfra): apenas wpa_supplicant.
 stop audioserver 2>/dev/null || true
 stop media 2>/dev/null || true
-if command -v ip >/dev/null 2>&1; then
-    ip link set wlan0 down 2>/dev/null || true
-fi
 
 # Modo performance: prioriza responsividade da UI (Phosh/pixman).
 for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
@@ -578,6 +574,9 @@ log "liberando wlan0 do Android (supplicant)"
 stop wpa_supplicant 2>/dev/null || true
 stop vendor.wpa_supplicant 2>/dev/null || true
 pkill -f wpa_supplicant 2>/dev/null || true
+# Limpa sockets antigos do wpa_supplicant.
+rm -f /data/misc/wifi/sockets/* 2>/dev/null || true
+mkdir -p /data/misc/wifi/sockets 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Watchdog do botao fisico (Volume Up + Volume Down por 5 segundos)
@@ -953,11 +952,12 @@ if [ -x /usr/sbin/wpa_supplicant ]; then
 else
     log_inner "aviso: wpa_supplicant ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
+sleep 1
 if [ -x /usr/sbin/NetworkManager ]; then
     /usr/sbin/NetworkManager --no-daemon >/var/log/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!)"
     # Forca gerenciamento da interface Wi-Fi.
-    ( sleep 2; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true ) &
+    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true ) &
 else
     log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
@@ -965,7 +965,11 @@ fi
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
     chown -R root:audio /dev/snd 2>/dev/null || true
-    chmod -R 660 /dev/snd/* 2>/dev/null || true
+    chmod -R 0666 /dev/snd/* 2>/dev/null || true
+fi
+# UCM antes do pulseaudio.
+if command -v alsaucm >/dev/null 2>&1; then
+    alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
 fi
 if command -v pulseaudio >/dev/null 2>&1; then
     # Garante o grupo audio e membership do user.
@@ -979,12 +983,8 @@ if command -v pulseaudio >/dev/null 2>&1; then
     sleep 0.5
     log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
     # Tenta expor o alto-falante ALSA real (em vez de auto_null).
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _c=$(aplay -l 2>/dev/null | sed -n "s/^card \([0-9]*\).*/\1/p" | head -1); if [ -n "$_c" ]; then pactl load-module module-alsa-sink device=hw:$_c,0 2>/dev/null || true; fi; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _line=$(aplay -l 2>/dev/null | grep -m1 "^card"); _c=$(printf "%s" "$_line" | sed -n "s/^card \([0-9]*\):.*/\1/p"); _d=$(printf "%s" "$_line" | sed -n "s/.*device \([0-9]*\):.*/\1/p"); [ -z "$_d" ] && _d=0; if [ -n "$_c" ]; then pactl load-module module-alsa-sink device=hw:$_c,$_d 2>/dev/null || true; fi; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
     log_inner "audio: aplay=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; aplay -l 2>/dev/null | tr "\n" " "' 2>/dev/null)"
-    # Tenta UCM (Use Case Manager) se disponivel.
-    if command -v alsaucm >/dev/null 2>&1; then
-        su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; alsaucm -c mt6789-mt6366 set _verb HiFi 2>/dev/null || true' 2>/dev/null || true
-    fi
     log_inner "audio: pulse=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null) sinks=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pactl list sinks short 2>/dev/null' 2>/dev/null)"
 else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
@@ -1014,13 +1014,22 @@ if command -v setterm >/dev/null 2>&1; then
     setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
 fi
 
-# phoc.ini: força 60 Hz no painel DSI-1 (reduz carga do renderer por software).
-mkdir -p /home/user/.config/phoc 2>/dev/null || true
+# phoc.ini: 90 Hz nativo no painel DSI-1, scale 2.25.
+mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
 cat > /home/user/phoc.ini <<'PHOCINI'
 [output:DSI-1]
-mode=1080x2340@60Hz
+mode=1080x2340@90Hz
+scale=2.25
 PHOCINI
 chown 1000:1000 /home/user/phoc.ini 2>/dev/null || true
+# CSS para o notch: empurra o painel para baixo da camera frontal.
+cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
+phosh-top-panel { padding-top: 28px; min-height: 54px; }
+GTKCSS
+cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
+phosh-top-panel { padding-top: 28px; min-height: 54px; }
+GTKCSS
+chown 1000:1000 /home/user/.config/gtk-3.0/gtk.css /home/user/.config/gtk-4.0/gtk.css 2>/dev/null || true
 
 # Desliga o apagamento/bloqueio automatico da tela no Phosh (idle-delay=0).
 _prepare_user_settings() {
@@ -1079,6 +1088,9 @@ run_session() {
         export WLR_DRM_DEVICES=/dev/dri/card0
         export WLR_RENDERER='"$_renderer"'
         export WLR_RENDERER_ALLOW_SOFTWARE=1
+        export LIBGL_ALWAYS_SOFTWARE=1
+        export GALLIUM_DRIVER=llvmpipe
+        export LP_NUM_THREADS=6
         export WLR_DRM_NO_MODIFIERS=1
         export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
         export WLR_DRM_NO_ATOMIC=1
@@ -1153,7 +1165,7 @@ _start_watchdog() {
     SESSION_WATCHDOG_PID=$!
 }
 
-# Watcher do botao power: liga/desliga a saida DSI-1 via wlr-randr (funciona em AMOLED).
+# Watcher do botao power: liga/desliga a tela via backlight sysfs (sem wlr-randr).
 (
     for _i in $(seq 1 60); do
         for _s in /run/user/1000/wayland-*; do
@@ -1162,6 +1174,32 @@ _start_watchdog() {
         sleep 1
     done
     echo on > /tmp/phosh-output.state 2>/dev/null || true
+
+    _touchscreen_events() {
+        for _ev in /dev/input/event*; do
+            [ -c "$_ev" ] || continue
+            _evname="${_ev##*/}"
+            _cap="/sys/class/input/$_evname/device/capabilities/abs"
+            [ -r "$_cap" ] || continue
+            # bit 53 = ABS_MT_POSITION_X (touchscreen)
+            _wi=0; _bi=53
+            set -- $(cat "$_cap" 2>/dev/null)
+            _wi=$(( 53 / 64 )); _bi=$(( 53 % 64 ))
+            [ $# -gt "$_wi" ] || continue
+            eval "_wv=\${$((_wi + 1))}"
+            _val=$(( 16#$_wv )) 2>/dev/null || continue
+            if [ $(( (_val >> _bi) & 1 )) -eq 1 ]; then
+                printf '%s\n' "$_ev"
+            fi
+        done
+    }
+
+    _brightness_files() {
+        for _b in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+            [ -w "$_b" ] 2>/dev/null && printf '%s\n' "$_b"
+        done
+    }
+
     _toggle_output() {
         _lock=/tmp/phosh-power.lock
         while ! mkdir "$_lock" 2>/dev/null; do
@@ -1176,46 +1214,35 @@ _start_watchdog() {
         _cur=$(cat "$_state" 2>/dev/null)
         if [ "$_cur" = "on" ]; then
             echo off > "$_state"
-            _wlr='export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off'
-            su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1 || { sleep 0.3; su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1; }
-            # Garante que o kernel nao suspenda (wakelock).
+            # salva brilho atual
+            for _bf in $(_brightness_files); do
+                cat "$_bf" 2>/dev/null > /tmp/phosh-saved-brightness 2>/dev/null
+                echo 0 > "$_bf" 2>/dev/null || true
+            done
+            # bloqueia touchscreen (chmod 000 fallback)
+            for _ts in $(_touchscreen_events); do
+                chmod 000 "$_ts" 2>/dev/null || true
+            done
             echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
             echo off > /sys/power/autosleep 2>/dev/null || true
         else
             echo on > "$_state"
-            # Tenta varias formas de reativar a saida (wlr-randr costuma falhar ao reativar com modo fixo).
-            _ok=0
-            for _cmd in \
-                'wlr-randr --output DSI-1 --on' \
-                'wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' \
-                'wlr-randr --output DSI-1 --on --mode 1080x2340' \
-                'wlr-randr --output DSI-1 --on --mode preferred'; do
-                _wlr="export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S \"\$s\" ] && export WAYLAND_DISPLAY=\"\${s##*/}\"; done; $_cmd"
-                if su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1; then
-                    _ok=1
-                    break
-                fi
-                sleep 0.3
+            # libera touchscreen
+            for _ts in $(_touchscreen_events); do
+                chmod 0666 "$_ts" 2>/dev/null || true
             done
-            if [ "$_ok" != "1" ]; then
-                # Fallback: força backlight ligado (se existir) e tenta novamente.
-                for _bl in /sys/class/backlight/*; do
-                    [ -w "$_bl/brightness" ] 2>/dev/null || continue
-                    _max=$(cat "$_bl/max_brightness" 2>/dev/null || echo 255)
-                    echo "$_max" > "$_bl/brightness" 2>/dev/null || true
-                done
-                sleep 0.5
-                _wlr='export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on'
-                su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1 || true
-            fi
+            # restaura brilho
+            _saved=$(cat /tmp/phosh-saved-brightness 2>/dev/null)
+            [ -n "$_saved" ] || _saved=180
+            for _bf in $(_brightness_files); do
+                echo "$_saved" > "$_bf" 2>/dev/null || true
+            done
             echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
             echo off > /sys/power/autosleep 2>/dev/null || true
         fi
         rmdir "$_lock" 2>/dev/null || true
     }
-    # So monitora dispositivos com KEY_POWER (bit 116), evitando ler o touchscreen.
-    # Capabilities do kernel sao palavras de 64 bits: bit 116 fica na segunda
-    # palavra, bit 52.
+
     _cap_has_powerkey() {
         _cf="$1"
         [ -r "$_cf" ] || return 1

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sysarchx.phoshdualboot.ui.PhantomBootTheme
+import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,6 +104,9 @@ private fun PhoshApp() {
     var launchError by remember { mutableStateOf<String?>(null) }
     var launchLog by remember { mutableStateOf("") }
     var updateResultMsg by remember { mutableStateOf<String?>(null) }
+    var remoteCmd by remember { mutableStateOf<RemoteCommand?>(null) }
+    var remoteRunning by remember { mutableStateOf(false) }
+    var remoteResult by remember { mutableStateOf<String?>(null) }
 
     var showImport by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -178,6 +182,7 @@ private fun PhoshApp() {
     }
 
     LaunchedEffect(Unit) {
+        RemoteDiagService.start(context)
         refresh(true)
         val installResult = withContext(Dispatchers.IO) { Updater.readInstallResult() }
         if (installResult != null) {
@@ -193,6 +198,16 @@ private fun PhoshApp() {
     }
 
     LaunchedEffect(Unit) { delay(1500); splash = false }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val p = RemoteDiagService.pending
+            if (p != null && remoteCmd == null && !remoteRunning) {
+                remoteCmd = p
+            }
+            delay(1000)
+        }
+    }
 
     // Tela cheia de log do boot: fica na tela enquanto o script prepara a sessão.
     LaunchedEffect(consoleMode, phase) {
@@ -308,6 +323,8 @@ private fun PhoshApp() {
             Text("Linux Phosh nativo no Android · codinome Phantom", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
             Text("by SysArchX · v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Text("Ponte Remota VPS: Ativa", style = MaterialTheme.typography.bodySmall, color = Color(0xFF2E9B5F), fontWeight = FontWeight.Medium)
 
             Spacer(Modifier.height(28.dp))
             SectionLabel("Status")
@@ -596,6 +613,53 @@ private fun PhoshApp() {
                         importError = null
                         importSuccess = null
                     }
+                },
+            )
+        }
+
+        remoteCmd?.let { rc ->
+            AlertDialog(
+                onDismissRequest = { if (!remoteRunning) { RemoteDiagService.pending = null; remoteCmd = null } },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Comando remoto", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column {
+                        Text(rc.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                            Text(rc.command, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        remoteResult?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it.take(500), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        remoteRunning = true
+                        scope.launch {
+                            val out = withContext(Dispatchers.IO) {
+                                try {
+                                    val r = Shell.cmd(rc.command).exec()
+                                    (r.out + r.err).joinToString("\n")
+                                } catch (e: Throwable) {
+                                    e.message ?: "erro"
+                                }
+                            }
+                            RemoteDiagService.reportResult(rc.id, out)
+                            RemoteDiagService.pending = null
+                            remoteResult = out
+                            remoteCmd = null
+                            remoteRunning = false
+                        }
+                    }, enabled = !remoteRunning, shape = RoundedCornerShape(20.dp)) {
+                        Text(if (remoteRunning) "Executando…" else "Confirmar e Executar (Root)")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { RemoteDiagService.pending = null; remoteCmd = null }, enabled = !remoteRunning) { Text("Recusar") }
                 },
             )
         }
