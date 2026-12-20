@@ -2,7 +2,7 @@
 
 Aplicativo Android nativo em **Kotlin + Jetpack Compose + Material 3 (Dynamic Color)** com root via **libsu (KernelSU)**. É a interface do projeto PhoshDualBoot: instala os scripts e binários no aparelho, importa/redimensiona a imagem Debian, inicia o dual-boot, mostra status/logs, envia logs para a VPS e se atualiza pelo GitHub.
 
-Versão atual: `1.1.32` / `versionCode = 44` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
+Versão atual: `1.1.33` / `versionCode = 45` (em `app/build.gradle.kts`). `applicationId` e namespace: `com.sysarchx.phoshdualboot`. `minSdk = 28`, `compileSdk/targetSdk = 35`, Java/Kotlin 17.
 
 ## Build
 

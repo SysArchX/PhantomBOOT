@@ -120,7 +120,7 @@ chmod +x ./gradlew
 APK_SRC="$ANDROID_APP_DIR/app/build/outputs/apk/debug/app-debug.apk"
 [ -f "$APK_SRC" ] || die "APK nao foi gerado em $APK_SRC"
 
-APK_OUT="${PHOSH_APK_OUT:-$PROJECT_ROOT/PhantomBOOT-1.1.32.apk}"
+APK_OUT="${PHOSH_APK_OUT:-$PROJECT_ROOT/PhantomBOOT-1.1.33.apk}"
 cp -f "$APK_SRC" "$APK_OUT"
 log "APK gerado com sucesso: $APK_OUT"
 ls -lh "$APK_OUT"
