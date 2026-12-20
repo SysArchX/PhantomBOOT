@@ -161,6 +161,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.9: banco udev semeado manualmente quando o udevd do chroot não gera `/run/udev/data` (corrige o Phosh sem toque); libera acesso do user a `/dev/input/event*` com restauração no exit; `idle-delay=0` e bloqueio/suspensão desligados; diagnóstico de input no relatório.
 - v1.1.10: verifica se o D-Bus do sistema responde antes de aceitar o socket existente; limpa socket/pid velhos em `/run/dbus` e reinicia o `dbus-daemon --system` (corrige o aborto do `gnome-session` no segundo boot).
 - v1.1.13: watchdog de panic button monitora só dispositivos com teclas de volume (evita ler o touchscreen a cada toque, que causava artefatos/travamento); renderizador pixman antes do gles2; Wi-Fi com rfkill + wlan0 up/down + NM gerenciando a interface; PulseAudio iniciado no chroot com grupo audio; prepare_rootfs instala pulseaudio, alsa-utils, network-manager, wpasupplicant, rfkill, iproute2 e adiciona user ao grupo audio.
+- v1.1.29: watchdog usa `getevent`, estado global de Volume Up/Down e capabilities de 64 bits; watcher do power usa `getevent` e alterna DSI-1 via `wlr-randr`; canal remoto VPS -> aparelho com agente e fila de comandos.
 
 ## Como testar/validar aqui
 

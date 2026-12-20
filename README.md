@@ -44,7 +44,7 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhoshDualBoot-1.1.13.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.29.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
@@ -94,6 +94,15 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Wi-Fi: interface dinâmica, NM gerenciando, wpa_supplicant nl80211, rfkill.
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
+
+## Novidades da v1.1.29
+
+- Watchdog de panic button usa `getevent` em vez de loops `dd`/`od`, com estado global para Volume Up e Volume Down em dispositivos diferentes.
+- Correção da leitura de capabilities de 64 bits para as teclas de volume e power.
+- Watcher do botão power usa `getevent` e alterna a saída DSI-1 via `wlr-randr`, sem suspender a tela.
+- Canal remoto VPS -> aparelho: a VPS enfileira comandos e o agente no aparelho executa e envia a saída.
+- Wi-Fi, áudio e governor de performance mantidos na inicialização do Phosh.
+- Versão atualizada para 1.1.29 (versionCode 41).
 
 ## Novidades da v1.1.28
 

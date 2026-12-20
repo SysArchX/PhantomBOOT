@@ -197,9 +197,22 @@ start_and_wait() {
 }
 
 # ---------------------------------------------------------------------------
-# 1) Mata watchdog e processos do chroot
+# 1) Mata watchdog, agente remoto e processos do chroot
 # ---------------------------------------------------------------------------
 kill_watchdog
+if [ -f "$RUN_DIR/remote_agent.pid" ]; then
+    _rapid="$(cat "$RUN_DIR/remote_agent.pid" 2>/dev/null || true)"
+    [ -n "$_rapid" ] && kill "$_rapid" 2>/dev/null || true
+    rm -f "$RUN_DIR/remote_agent.pid" 2>/dev/null || true
+fi
+for _p in /proc/[0-9]*; do
+    [ -d "$_p" ] || continue
+    _pid="${_p#/proc/}"
+    _cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null || true)"
+    case "$_cmd" in
+        *remote_agent.sh*) kill "$_pid" 2>/dev/null || true ;;
+    esac
+done
 kill_chroot_processes
 
 # ---------------------------------------------------------------------------
