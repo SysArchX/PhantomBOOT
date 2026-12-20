@@ -946,20 +946,18 @@ wifi.scan-rand-mac-address=no
 match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
-if [ -x /usr/sbin/wpa_supplicant ]; then
-    /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
-    log_inner "wpa_supplicant iniciado (pid $!) (driver nl80211,wext)"
-else
-    log_inner "aviso: wpa_supplicant ausente; Wi-Fi pode nao aparecer no Phosh"
-fi
-sleep 1
 if [ -x /usr/sbin/NetworkManager ]; then
+    # NetworkManager gerencia o Wi-Fi (e o wpa_supplicant) por conta propria.
     /usr/sbin/NetworkManager --no-daemon >/var/log/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!)"
-    # Forca gerenciamento da interface Wi-Fi.
-    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true ) &
+    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true; nmcli radio wifi on 2>/dev/null || true ) &
 else
-    log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
+    if [ -x /usr/sbin/wpa_supplicant ]; then
+        /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
+        log_inner "wpa_supplicant iniciado (pid $!) (driver nl80211,wext)"
+    else
+        log_inner "aviso: wpa_supplicant/NetworkManager ausentes; Wi-Fi pode nao aparecer no Phosh"
+    fi
 fi
 # Audio (PulseAudio) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
@@ -1283,12 +1281,12 @@ _POWER_WATCHER_PID=$!
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta gles2 primeiro (GPU, mais rapido, menos delay); cai para pixman se falhar.
-run_session gles2
+# Tenta pixman primeiro (mais estavel/rapido neste hardware); cai para gles2 se falhar.
+run_session pixman
 SESSION_RC=$?
 if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman (software)"
-    run_session pixman
+    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
+    run_session gles2
     SESSION_RC=$?
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
@@ -1296,9 +1294,10 @@ wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 kill "$_POWER_WATCHER_PID" 2>/dev/null || true
 wait "$_POWER_WATCHER_PID" 2>/dev/null || true
 _end=$(date +%s 2>/dev/null || echo 0)
-log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC, $((_end - _start))s)"
+log_inner "phosh-session terminou (rc=$SESSION_RC, $((_end - _start))s)"
 tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
-send_report "pixman"
+tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
+send_report "session"
 
 if [ -f /tmp/phosh-timeout ]; then
     log_inner "watchdog de inicio disparou; nao vou tentar gles2"
