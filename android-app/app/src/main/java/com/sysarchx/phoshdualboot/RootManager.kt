@@ -38,7 +38,7 @@ object RootManager {
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
     private const val LAUNCH_FAIL_MARKER = "PHOSHDUALBOOT_LAUNCH_FAIL"
 
-    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh")
+    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh", "fake-logind.py")
     private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
     private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
 
