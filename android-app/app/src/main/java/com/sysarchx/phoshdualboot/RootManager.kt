@@ -366,16 +366,16 @@ object RootManager {
 
     fun checkEnvironmentBinary(env: String): Boolean {
         if (!requestRoot()) return false
-        val binary = when (env) {
-            "sxmo" -> "sway"
-            "plasma" -> "startplasma-mobile"
-            else -> "phosh-session"
+        val checkCmd = when (env) {
+            "sxmo" -> "command -v sxmo_winit.sh >/dev/null 2>&1 && command -v sxmobar >/dev/null 2>&1"
+            "plasma" -> "command -v startplasma-mobile >/dev/null 2>&1"
+            else -> "command -v phosh-session >/dev/null 2>&1"
         }
         val cmd = "if [ -f ${q(IMAGE_PATH)} ]; then " +
             "MNT=${q(BASE_DIR)}/mnt; " +
             "mkdir -p \$MNT; " +
             "if ! mountpoint -q \$MNT 2>/dev/null; then losetup -f --show ${q(IMAGE_PATH)} >/tmp/loop 2>/dev/null; L=\$(cat /tmp/loop 2>/dev/null); mount -t ext4 -o rw,noatime \$L \$MNT 2>/dev/null || true; fi; " +
-            "chroot \$MNT /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v $binary >/dev/null 2>&1' && echo yes; " +
+            "chroot \$MNT /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c '$checkCmd' && echo yes; " +
             "umount \$MNT 2>/dev/null || true; " +
             "fi"
         val out = Shell.cmd(cmd).exec().getOut()

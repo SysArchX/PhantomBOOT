@@ -1385,7 +1385,7 @@ run_session() {
         case "$_de" in
             sxmo)
                 if command -v sxmo_winit.sh >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
-                elif command -v sway >/dev/null 2>&1; then _cmd="sway"
+                elif command -v sway >/dev/null 2>&1; then _cmd="sway --config /etc/sway/config 2>/dev/null || sway"
                 else _cmd="phosh-session"; fi
                 ;;
             plasma)
