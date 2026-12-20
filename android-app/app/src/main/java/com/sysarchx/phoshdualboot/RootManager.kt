@@ -6,6 +6,7 @@ import android.os.Build
 import com.topjohnwu.superuser.Shell
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Future
 
 data class DeviceStatus(
     val rootGranted: Boolean = false,
@@ -368,7 +369,7 @@ object RootManager {
         if (!requestRoot()) return false
         val checkCmd = when (env) {
             "sxmo" -> "command -v sxmo_winit.sh >/dev/null 2>&1 && command -v sxmobar >/dev/null 2>&1"
-            "plasma" -> "command -v startplasma-mobile >/dev/null 2>&1"
+            "plasma" -> "command -v startplasma-mobile >/dev/null 2>&1 || command -v startplasmamobile >/dev/null 2>&1 || command -v startplasma-wayland >/dev/null 2>&1 || command -v kwin_wayland >/dev/null 2>&1"
             else -> "command -v phosh-session >/dev/null 2>&1"
         }
         val cmd = "if [ -f ${q(IMAGE_PATH)} ]; then " +
@@ -424,6 +425,7 @@ object RootManager {
             else -> "phosh-core phoc squeekboard"
         }
         val mountPoint = "$BASE_DIR/mnt"
+        val progressFile = "$mountPoint/tmp/pkg-progress.txt"
         val script = buildString {
             append("set -e\n")
             append("mkdir -p $mountPoint\n")
@@ -432,16 +434,64 @@ object RootManager {
             append("  echo \$L > /tmp/phoshdualboot-loop\n")
             append("  mount -t ext4 -o rw,noatime \$L $mountPoint || exit 1\n")
             append("fi\n")
-            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update' \n")
-            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends $packages'\n")
+            append("mkdir -p $mountPoint/tmp\n")
+            append(": > $progressFile\n")
+            append("printf 'STAGE:updating\\nTOTAL:0\\nDONE:0\\n' > $progressFile\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update'\n")
+            append("PLAN=\$(chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get install -s --no-install-recommends $packages' | awk '\''/^Inst /{n++} END{print n+0}'\'')\n")
+            append("printf 'STAGE:planning\\nTOTAL:%s\\nDONE:0\\n' \"\$PLAN\" > $progressFile\n")
+            append("printf 'STAGE:installing\\nTOTAL:%s\\nDONE:0\\n' \"\$PLAN\" > $progressFile\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends $packages > /tmp/pkg-install.log 2>&1' &\n")
+            append("APTPID=\$!\n")
+            append("while kill -0 \$APTPID 2>/dev/null; do\n")
+            append("  DONE=\$(awk '/^Unpacking /{n++} END{print n+0}' $mountPoint/tmp/pkg-install.log 2>/dev/null)\n")
+            append("  printf 'STAGE:installing\\nTOTAL:%s\\nDONE:%s\\n' \"\$PLAN\" \"\$DONE\" > $progressFile\n")
+            append("  sleep 1\n")
+            append("done\n")
+            append("wait \$APTPID\n")
+            append("APTEXIT=\$?\n")
+            append("DONE=\$(awk '/^Unpacking /{n++} END{print n+0}' $mountPoint/tmp/pkg-install.log 2>/dev/null)\n")
+            append("printf 'STAGE:done\\nTOTAL:%s\\nDONE:%s\\nEXIT:%s\\n' \"\$PLAN\" \"\$DONE\" \"\$APTEXIT\" > $progressFile\n")
+            append("if [ \"\$APTEXIT\" -ne 0 ]; then cat $mountPoint/tmp/pkg-install.log >&2 || true; exit 1; fi\n")
             append("sync\n")
             append("umount $mountPoint 2>/dev/null || true\n")
             append("if [ -f /tmp/phoshdualboot-loop ]; then losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop; fi\n")
             append("echo PHOSHDUALBOOT_PKG_OK\n")
         }
         onProgress("Montando imagem…", -1f)
-        val result = Shell.cmd(script).exec()
+        val future = Shell.cmd(script).enqueue()
+        var lastText = "Montando imagem…"
+        while (!future.isDone) {
+            Thread.sleep(1000)
+            val lines = Shell.cmd("cat ${q(progressFile)} 2>/dev/null || true").exec().getOut()
+            val stage = lines.firstOrNull { it.startsWith("STAGE:") }?.substringAfter("STAGE:")?.trim() ?: ""
+            val total = lines.firstOrNull { it.startsWith("TOTAL:") }?.substringAfter("TOTAL:")?.trim()?.toIntOrNull() ?: 0
+            val done = lines.firstOrNull { it.startsWith("DONE:") }?.substringAfter("DONE:")?.trim()?.toIntOrNull() ?: 0
+            val text = when (stage) {
+                "updating" -> "Atualizando lista de pacotes…"
+                "planning" -> "Planejando instalação… ($total pacotes)"
+                "installing" -> {
+                    val remaining = (total - done).coerceAtLeast(0)
+                    "Instalando pacotes… $done/$total ($remaining restantes)"
+                }
+                "done" -> "Finalizando…"
+                else -> lastText
+            }
+            val progress = if (total > 0 && stage == "installing") done.toFloat() / total.toFloat() else -1f
+            onProgress(text, progress)
+            lastText = text
+        }
+        val result = try {
+            future.get()
+        } catch (t: Throwable) {
+            return Pair(false, t.message ?: "Falha ao instalar pacotes.")
+        }
         val output = (result.out + result.err).joinToString("\n")
+        // Leitura final do progresso
+        val finalLines = Shell.cmd("cat ${q(progressFile)} 2>/dev/null || true").exec().getOut()
+        val finalTotal = finalLines.firstOrNull { it.startsWith("TOTAL:") }?.substringAfter("TOTAL:")?.trim()?.toIntOrNull() ?: 0
+        val finalDone = finalLines.firstOrNull { it.startsWith("DONE:") }?.substringAfter("DONE:")?.trim()?.toIntOrNull() ?: 0
+        if (finalTotal > 0) onProgress("Finalizando…", finalDone.toFloat() / finalTotal.toFloat())
         return if (result.isSuccess && output.contains("PHOSHDUALBOOT_PKG_OK")) {
             Pair(true, "Pacotes instalados.")
         } else {
