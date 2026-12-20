@@ -567,6 +567,8 @@ else
     log "alsa_state.txt ausente; tentando gerar backup do mixer atual"
     if chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root alsactl -f /tmp/alsa_state.txt store >/dev/null 2>&1; then
         cp -f "$MNT/tmp/alsa_state.txt" "$BASE/alsa_state.txt" 2>/dev/null || true
+        mkdir -p "$MNT/data/local/linux" 2>/dev/null || true
+        cp -f "$MNT/tmp/alsa_state.txt" "$MNT/data/local/linux/alsa_state.txt" 2>/dev/null || true
         log "backup do mixer salvo em $BASE/alsa_state.txt"
     else
         log "aviso: nao foi possivel gerar backup do mixer (alsactl ausente ou sem /dev/snd)"
