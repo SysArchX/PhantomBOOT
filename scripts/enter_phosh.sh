@@ -558,8 +558,23 @@ settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || t
 device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true
 log "wakelock do kernel adquirido: phosh_dualboot (autosleep off, phantom killer off)"
 
+# Backup/restore do mixer ALSA antes de parar o audioserver.
+if [ -f "$BASE/alsa_state.txt" ]; then
+    mkdir -p "$MNT/data/local/linux" 2>/dev/null || true
+    cp -f "$BASE/alsa_state.txt" "$MNT/data/local/linux/alsa_state.txt" 2>/dev/null || true
+    log "alsa_state.txt encontrado; sera aplicado no chroot"
+else
+    log "alsa_state.txt ausente; tentando gerar backup do mixer atual"
+    if chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root alsactl -f /tmp/alsa_state.txt store >/dev/null 2>&1; then
+        cp -f "$MNT/tmp/alsa_state.txt" "$BASE/alsa_state.txt" 2>/dev/null || true
+        log "backup do mixer salvo em $BASE/alsa_state.txt"
+    else
+        log "aviso: nao foi possivel gerar backup do mixer (alsactl ausente ou sem /dev/snd)"
+    fi
+fi
+
 # Libera hardware (audio) do Android para o Debian.
-# Nao para Connsys/WMT (wmt_launcher/conninfra): apenas wpa_supplicant.
+# Nao para Connsys/WMT (wmt_launcher/conninfra/vendor.connsys): apenas wpa_supplicant.
 stop audioserver 2>/dev/null || true
 stop media 2>/dev/null || true
 
@@ -577,6 +592,22 @@ pkill -f wpa_supplicant 2>/dev/null || true
 # Limpa sockets antigos do wpa_supplicant.
 rm -f /data/misc/wifi/sockets/* 2>/dev/null || true
 mkdir -p /data/misc/wifi/sockets 2>/dev/null || true
+
+# Acorda o driver Wi-Fi MediaTek Connsys/WMT no host Android.
+if [ -e /dev/wmtWifi ]; then
+    echo 1 > /dev/wmtWifi 2>/dev/null || true
+    log "wmtWifi: escrito 1 em /dev/wmtWifi"
+else
+    log "aviso: /dev/wmtWifi ausente"
+fi
+rfkill unblock all 2>/dev/null || true
+ip link set wlan0 up 2>/dev/null || true
+{
+    echo "=== ip addr show wlan0 ==="
+    ip addr show wlan0 2>&1 || true
+    echo "=== dmesg wlan/mtk/wmt (tail) ==="
+    dmesg 2>/dev/null | grep -iE "wlan|mtk|wmt" | tail -40 || true
+} | while IFS= read -r _l; do log "diag-wifi: $_l"; done
 
 # ---------------------------------------------------------------------------
 # Watchdog do botao fisico (Volume Up + Volume Down por 5 segundos)
@@ -912,6 +943,7 @@ fi
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
 mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
+rm -f /run/wpa_supplicant/* /run/NetworkManager/* 2>/dev/null || true
 # Detecta a interface Wi-Fi (wlan0 ou outro nome), com retry.
 for _i in $(seq 1 10); do
     WLAN_IF="$(ls /sys/class/net 2>/dev/null | grep -E '^(wlan|wl)' | head -1)"
@@ -920,6 +952,7 @@ for _i in $(seq 1 10); do
 done
 [ -n "$WLAN_IF" ] || WLAN_IF="wlan0"
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
+log_inner "firmware: /vendor/firmware=$(ls /vendor/firmware 2>/dev/null | wc -l) /lib/firmware=$(ls /lib/firmware 2>/dev/null | wc -l)"
 # Tenta subir a interface mesmo se o nome veio do fallback.
 if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
     _alt="$(ls /sys/class/net 2>/dev/null | grep -iE 'wlan|wlp|wl' | head -1)"
@@ -948,8 +981,15 @@ managed=1
 [wifi]
 backend=wpa_supplicant
 NMCONF
+# Inicia wpa_supplicant (-Dnl80211) antes do NetworkManager.
+if [ -x /usr/sbin/wpa_supplicant ]; then
+    /usr/sbin/wpa_supplicant -u -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
+    log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
+else
+    log_inner "aviso: wpa_supplicant ausente"
+fi
 if [ -x /usr/sbin/NetworkManager ]; then
-    # NetworkManager gerencia o Wi-Fi (e o wpa_supplicant) por conta propria.
+    # NetworkManager gerencia o Wi-Fi sobre wlan0.
     /usr/sbin/NetworkManager --no-daemon >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!)"
     ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true; nmcli radio wifi on 2>/dev/null || true; nmcli device wifi rescan 2>/dev/null || true ) &
@@ -963,15 +1003,11 @@ if [ -x /usr/sbin/NetworkManager ]; then
             echo "--- nmcli device wifi list ---"; nmcli device wifi list 2>&1
             echo "--- nmcli connection ---"; nmcli connection show 2>&1
             echo "--- nmcli general ---"; nmcli general status 2>&1
+            echo "--- wpa status ---"; wpa_cli -i "$WLAN_IF" status 2>&1 || true
         } > /tmp/run-out/wifi-diag.txt 2>&1
     ) &
 else
-    if [ -x /usr/sbin/wpa_supplicant ]; then
-        /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
-        log_inner "wpa_supplicant iniciado (pid $!) (driver nl80211,wext)"
-    else
-        log_inner "aviso: wpa_supplicant/NetworkManager ausentes; Wi-Fi pode nao aparecer no Phosh"
-    fi
+    log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
 # Audio (PipeWire) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
@@ -982,6 +1018,14 @@ fi
 # UCM antes do pipewire.
 if command -v alsaucm >/dev/null 2>&1; then
     alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
+    log_inner "alsaucm: HiFi/Speaker aplicado"
+fi
+# Aplica dump do mixer ALSA, se existir.
+if command -v alsactl >/dev/null 2>&1 && [ -f /data/local/linux/alsa_state.txt ]; then
+    alsactl -f /data/local/linux/alsa_state.txt restore >/tmp/run-out/alsactl-restore.log 2>&1 || true
+    log_inner "alsactl restore aplicado de /data/local/linux/alsa_state.txt"
+else
+    log_inner "aviso: alsactl/alsa_state.txt indisponivel; mixer segue padrao"
 fi
 if command -v pipewire >/dev/null 2>&1; then
     # Garante o grupo audio e membership do user.
@@ -1033,26 +1077,31 @@ if command -v setterm >/dev/null 2>&1; then
     setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
 fi
 
-# phoc.ini: 90 Hz nativo no painel DSI-1, scale 2.25.
+# phoc.ini: 720x1560@60 scale 1.5 (mesma proporcao 19.5:9; fallback 1080x2340@60 scale 1.75).
 mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
-cat > /home/user/.config/phoc.ini <<'PHOCINI'
+set_phoc_mode() {
+    _pmode="$1"; _pscale="$2"
+    cat > /home/user/.config/phoc.ini <<PHOCMODE
 [output:DSI-1]
-mode=1080x2340@60Hz
-scale=2.0
-PHOCINI
-cp /home/user/.config/phoc.ini /home/user/phoc.ini 2>/dev/null || true
-cat > /home/user/.config/phoc/phoc.ini <<'PHOCINI'
+mode=$_pmode
+scale=$_pscale
+PHOCMODE
+    cp -f /home/user/.config/phoc.ini /home/user/phoc.ini 2>/dev/null || true
+    cat > /home/user/.config/phoc/phoc.ini <<PHOCMODE
 [output:DSI-1]
-mode=1080x2340@60Hz
-scale=2.0
-PHOCINI
-chown -R 1000:1000 /home/user/.config/phoc.ini /home/user/phoc.ini /home/user/.config/phoc 2>/dev/null || true
+mode=$_pmode
+scale=$_pscale
+PHOCMODE
+    chown -R 1000:1000 /home/user/.config/phoc.ini /home/user/phoc.ini /home/user/.config/phoc 2>/dev/null || true
+    log_inner "phoc.ini: mode=$_pmode scale=$_pscale"
+}
+set_phoc_mode "720x1560@60Hz" "1.5"
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 28px; min-height: 54px; }
+phosh-top-panel { padding-top: 26px; min-height: 52px; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 28px; min-height: 54px; }
+phosh-top-panel { padding-top: 26px; min-height: 52px; }
 GTKCSS
 chown 1000:1000 /home/user/.config/gtk-3.0/gtk.css /home/user/.config/gtk-4.0/gtk.css 2>/dev/null || true
 
@@ -1100,6 +1149,44 @@ run_session() {
         done
     ) &
     _syncpid=$!
+    # Watcher de CPU + fallback de resolucao: aguarda o phoc subir.
+    (
+        _phoc=""
+        for _w in $(seq 1 150); do
+            _phoc="$(pidof phoc 2>/dev/null | tr ' ' '\n' | head -1)"
+            [ -n "$_phoc" ] && break
+            sleep 0.2
+        done
+        if [ -n "$_phoc" ]; then
+            for _c in 6 7; do
+                [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
+            done
+            for _p in $(pidof phoc 2>/dev/null); do
+                taskset -pc 6,7 "$_p" >/dev/null 2>&1 || true
+                renice -n -15 -p "$_p" >/dev/null 2>&1 || true
+            done
+            log_inner "phoc pid=$(pidof phoc 2>/dev/null) cpu=6,7 renice=-15 governor_cpu6_7=performance"
+        else
+            log_inner "aviso: phoc nao apareceu para ajuste de CPU"
+        fi
+        for _w in $(seq 1 100); do
+            ls /run/user/1000/wayland-* >/dev/null 2>&1 && break
+            sleep 0.2
+        done
+        _wl="$(ls /run/user/1000/wayland-* 2>/dev/null | head -1)"
+        if [ -n "$_wl" ] && command -v wlr-randr >/dev/null 2>&1; then
+            _wout="$(su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 2>&1" || true)"
+            log_inner "wlr-randr DSI-1: $_wout"
+            case "$_wout" in
+                *720x1560*) log_inner "modo 720x1560 ativo" ;;
+                *)
+                    log_inner "aviso: 720x1560 nao ficou ativo; aplicando fallback 1080x2340@60 scale=1.75"
+                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.75" >/tmp/run-out/wlr-fallback.log 2>&1 || true
+                    set_phoc_mode "1080x2340@60Hz" "1.75"
+                    ;;
+            esac
+        fi
+    ) &
     su -s /bin/bash user -c '
         cd /home/user || true
         export HOME=/home/user
@@ -1311,6 +1398,12 @@ _start_watchdog
 # Tenta pixman primeiro (mais estavel/rapido neste hardware); cai para gles2 se falhar.
 run_session pixman
 SESSION_RC=$?
+if [ "$SESSION_RC" -ne 0 ] && grep -q "720x1560" /home/user/.config/phoc.ini 2>/dev/null; then
+    log_inner "pixman falhou com 720x1560; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+    set_phoc_mode "1080x2340@60Hz" "1.75"
+    run_session pixman
+    SESSION_RC=$?
+fi
 if [ "$SESSION_RC" -ne 0 ]; then
     log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
     run_session gles2
