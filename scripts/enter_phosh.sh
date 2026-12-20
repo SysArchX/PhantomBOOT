@@ -770,6 +770,8 @@ send_report() {
         tail -20 /var/log/udevd.log 2>/dev/null
         echo "---- seatd.log ----"
         tail -120 /var/log/seatd.log 2>/dev/null
+        echo "---- fake-logind.log ----"
+        tail -120 /var/log/fake-logind.log 2>/dev/null
         echo "---- phosh-session.log ----"
         tail -200 /var/log/phosh-session.log 2>/dev/null
         for _f in /var/log/phosh-session.*.log /var/log/phoc*.log; do
@@ -1434,6 +1436,11 @@ run_session() {
                 ;;
             plasma)
                 export XDG_SESSION_ID=auto
+                export XDG_SEAT=seat0
+                export XDG_VTNR=1
+                # Plasma deve usar o logind (fake-logind) em vez do seatd, para
+                # receber um fd DRM master (SET_MASTER) e abrir /dev/dri/card0.
+                export LIBSEAT_BACKEND=logind
                 export KWIN_DRM_DEVICES=/dev/dri/card0
                 # Evita tela preta em GPUs Mali/MediaTek: KWin nao usa
                 # modificadores DMA-BUF (sem render node utilizavel).
@@ -1459,7 +1466,7 @@ run_session() {
                 _cmd="phosh-session"
                 ;;
         esac
-        log_inner "ambiente selecionado: $_de -> $_cmd"
+        printf '[chroot] ambiente selecionado: %s -> %s\n' "$_de" "$_cmd"
         if [ -S /run/user/1000/bus ]; then
             if command -v nice >/dev/null 2>&1; then
                 exec nice -n -10 $_cmd
