@@ -665,6 +665,7 @@ private fun PhoshApp() {
                 confirmButton = {
                     Button(onClick = {
                         remoteAutoRun = true
+                        RemoteDiagService.autoRun = true
                         runRemote(rc)
                     }, enabled = !remoteRunning, shape = RoundedCornerShape(20.dp)) {
                         Text(if (remoteRunning) "Executando…" else "Confirmar e Executar (Root)")
