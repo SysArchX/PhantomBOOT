@@ -52,6 +52,26 @@ class FakeSession(dbus.service.Object):
         if dev_path is None:
             dev_path = "/dev/dri/card0"
         fd = os.open(dev_path, os.O_RDWR | os.O_CLOEXEC)
+        # Torna este fd o DRM master, para que o KWin possa autenticar
+        # seu proprio fd via drmAuthMagic (exige um master ativo).
+        try:
+            import fcntl, errno
+            DRM_IOCTL_SET_MASTER = 0x641e  # _IO('d', 0x1e)
+            DRM_IOCTL_DROP_MASTER = 0x641f  # _IO('d', 0x1f)
+            try:
+                fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
+            except OSError as e:
+                # Se ja existe master, tenta dropar e re-adquirir.
+                try:
+                    fcntl.ioctl(fd, DRM_IOCTL_DROP_MASTER)
+                except Exception:
+                    pass
+                fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
+            sys.stderr.write("fake-logind: SET_MASTER ok on %s\n" % dev_path)
+            sys.stderr.flush()
+        except Exception as e:
+            sys.stderr.write("fake-logind: SET_MASTER falhou em %s: %s\n" % (dev_path, e))
+            sys.stderr.flush()
         return dbus.types.UnixFd(fd)
 
     @dbus.service.method("org.freedesktop.login1.Session", in_signature="uu", out_signature="")
