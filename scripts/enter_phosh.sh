@@ -1389,8 +1389,20 @@ run_session() {
                 else _cmd="phosh-session"; fi
                 ;;
             plasma)
-                if command -v startplasma-mobile >/dev/null 2>&1; then _cmd="dbus-run-session startplasma-mobile"
-                elif command -v kwin_wayland >/dev/null 2>&1; then _cmd="kwin_wayland"
+                export KWIN_DRM_DEVICES=/dev/dri/card0
+                export PLASMA_PLATFORM=phone:handset
+                export QT_QUICK_CONTROLS_STYLE=Plasma
+                export QT_QUICK_CONTROLS_MOBILE=true
+                export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+                export XDG_CURRENT_DESKTOP=KDE
+                export KDE_SESSION_VERSION=6
+                export KWIN_COMPOSE=Q
+                export QT_QUICK_BACKEND=software
+                export QSG_RHI_BACKEND=software
+                if command -v startplasma-mobile >/dev/null 2>&1; then _cmd="startplasma-mobile"
+                elif command -v startplasmamobile >/dev/null 2>&1; then _cmd="startplasmamobile"
+                elif command -v startplasma-wayland >/dev/null 2>&1; then _cmd="startplasma-wayland"
+                elif command -v kwin_wayland >/dev/null 2>&1; then _cmd="kwin_wayland --drm --xwayland plasma-phone"
                 else _cmd="phosh-session"; fi
                 ;;
             *)

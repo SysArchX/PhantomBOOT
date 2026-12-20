@@ -16,56 +16,55 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Paleta PhantomBOOT Dark OLED de alto contraste.
+// Paleta pura preta estilo MIUI (Xiaomi): fundo preto, cards escuros, acento laranja MIUI.
 val StatusGreen = Color(0xFF10B981)
 val StatusRed = Color(0xFFEF4444)
-val CardBorder = Color(0xFF283142)
-private val HyperBlue = Color(0xFF2979FF)
-private val HyperBlueLight = Color(0xFF38BDF8)
-private val HyperOrange = Color(0xFFFF6900)
-private val HyperBg = Color(0xFF0A0C10)
-private val HyperCard = Color(0xFF141821)
-private val HyperCard2 = Color(0xFF1C222E)
-private val HyperBorder = Color(0xFF283142)
-private val HyperText = Color(0xFFF8FAFC)
-private val HyperTextDim = Color(0xFF94A3B8)
+val CardBorder = Color(0xFF2C2C2E)
+private val MiuiOrange = Color(0xFFFF6900)
+private val MiuiBlue = Color(0xFF2979FF)
+private val MiuiBg = Color(0xFF000000)
+private val MiuiCard = Color(0xFF1C1C1E)
+private val MiuiCard2 = Color(0xFF2C2C2E)
+private val MiuiBorder = Color(0xFF3A3A3C)
+private val MiuiText = Color(0xFFFFFFFF)
+private val MiuiTextDim = Color(0xFF999999)
 
 private val PhantomDark = darkColorScheme(
-    primary = HyperBlue,
-    onPrimary = Color(0xFF001A3D),
-    primaryContainer = Color(0xFF0B2A3A),
-    onPrimaryContainer = Color(0xFFB9E8FF),
-    secondary = HyperTextDim,
-    onSecondary = Color(0xFF0A0C10),
-    secondaryContainer = Color(0xFF1C222E),
+    primary = MiuiOrange,
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF331A00),
+    onPrimaryContainer = Color(0xFFFFD9B0),
+    secondary = MiuiBlue,
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = MiuiCard2,
     onSecondaryContainer = Color(0xFFD7E0F0),
-    tertiary = HyperOrange,
-    onTertiary = Color(0xFF1F0A00),
-    tertiaryContainer = Color(0xFF2A1500),
-    onTertiaryContainer = Color(0xFFFFD9B0),
-    background = HyperBg,
-    onBackground = HyperText,
-    surface = HyperBg,
-    onSurface = HyperText,
-    surfaceVariant = HyperCard,
-    onSurfaceVariant = HyperTextDim,
-    outline = HyperBorder,
-    outlineVariant = HyperBorder,
+    tertiary = MiuiBlue,
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFF0B2A3A),
+    onTertiaryContainer = Color(0xFFB9E8FF),
+    background = MiuiBg,
+    onBackground = MiuiText,
+    surface = MiuiBg,
+    onSurface = MiuiText,
+    surfaceVariant = MiuiCard,
+    onSurfaceVariant = MiuiTextDim,
+    outline = MiuiBorder,
+    outlineVariant = MiuiBorder,
     error = StatusRed,
-    onError = Color(0xFF1F0505),
+    onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFF3A1515),
     onErrorContainer = Color(0xFFFFDADA),
 )
 
 private val PhantomLight = lightColorScheme(
-    primary = Color(0xFF0891B2),
+    primary = Color(0xFFFF6900),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFCFFAFE),
-    onPrimaryContainer = Color(0xFF083344),
-    secondary = Color(0xFFD97706),
+    primaryContainer = Color(0xFFFFE0CC),
+    onPrimaryContainer = Color(0xFF331A00),
+    secondary = Color(0xFF2979FF),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFFEF3C7),
-    onSecondaryContainer = Color(0xFF451A03),
+    secondaryContainer = Color(0xFFE3F2FD),
+    onSecondaryContainer = Color(0xFF0B2A3A),
     background = Color(0xFFF4F7FB),
     onBackground = Color(0xFF0B1220),
     surface = Color(0xFFF4F7FB),
