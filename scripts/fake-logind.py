@@ -13,6 +13,10 @@ SESSION_PATH = "/org/freedesktop/login1/session/auto"
 SEAT_ID = "seat0"
 SEAT_PATH = "/org/freedesktop/login1/seat/seat0"
 
+def log(msg):
+    sys.stderr.write("fake-logind: %s\n" % msg)
+    sys.stderr.flush()
+
 class FakeSession(dbus.service.Object):
     def __init__(self, bus):
         super().__init__(bus, SESSION_PATH)
@@ -20,6 +24,7 @@ class FakeSession(dbus.service.Object):
         self._seat_id = SEAT_ID
         self._seat_path = SEAT_PATH
         self._vtnr = 1
+        self._master_fds = {}
 
     @dbus.service.method("org.freedesktop.login1.Session", in_signature="", out_signature="")
     def Activate(self):
@@ -50,28 +55,44 @@ class FakeSession(dbus.service.Object):
             if dev_path:
                 break
         if dev_path is None:
-            dev_path = "/dev/dri/card0"
+            if major == 226:
+                dev_path = "/dev/dri/card0"
+            else:
+                dev_path = "/dev/dri/card0"
+        key = (int(major), int(minor))
+        # Reusa fd master ja adquirido para o mesmo dispositivo.
+        if key in self._master_fds:
+            try:
+                newfd = os.dup(self._master_fds[key])
+                log("TakeDevice %d:%d -> %s (fd reusado)" % (major, minor, dev_path))
+                return dbus.types.UnixFd(newfd)
+            except Exception as e:
+                log("dup falhou %s: %s" % (dev_path, e))
         fd = os.open(dev_path, os.O_RDWR | os.O_CLOEXEC)
         # Torna este fd o DRM master, para que o KWin possa autenticar
         # seu proprio fd via drmAuthMagic (exige um master ativo).
-        try:
-            import fcntl, errno
-            DRM_IOCTL_SET_MASTER = 0x641e  # _IO('d', 0x1e)
-            DRM_IOCTL_DROP_MASTER = 0x641f  # _IO('d', 0x1f)
+        if major == 226:
             try:
-                fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
-            except OSError as e:
-                # Se ja existe master, tenta dropar e re-adquirir.
+                import fcntl
+                DRM_IOCTL_SET_MASTER = 0x641e  # _IO('d', 0x1e)
+                DRM_IOCTL_DROP_MASTER = 0x641f  # _IO('d', 0x1f)
                 try:
-                    fcntl.ioctl(fd, DRM_IOCTL_DROP_MASTER)
-                except Exception:
-                    pass
-                fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
-            sys.stderr.write("fake-logind: SET_MASTER ok on %s\n" % dev_path)
-            sys.stderr.flush()
-        except Exception as e:
-            sys.stderr.write("fake-logind: SET_MASTER falhou em %s: %s\n" % (dev_path, e))
-            sys.stderr.flush()
+                    fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
+                    log("SET_MASTER ok on %s" % dev_path)
+                except OSError as e:
+                    log("SET_MASTER falhou em %s: %s; tentando DROP+SET" % (dev_path, e))
+                    try:
+                        fcntl.ioctl(fd, DRM_IOCTL_DROP_MASTER)
+                    except Exception:
+                        pass
+                    fcntl.ioctl(fd, DRM_IOCTL_SET_MASTER)
+                    log("SET_MASTER ok (apos drop) on %s" % dev_path)
+                self._master_fds[key] = fd
+            except Exception as e:
+                log("SET_MASTER falhou em %s: %s (seguindo com fd nao-master)" % (dev_path, e))
+                self._master_fds[key] = fd
+        else:
+            self._master_fds[key] = fd
         return dbus.types.UnixFd(fd)
 
     @dbus.service.method("org.freedesktop.login1.Session", in_signature="uu", out_signature="")
@@ -85,24 +106,40 @@ class FakeSession(dbus.service.Object):
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
     def Get(self, interface_name, property_name):
         if interface_name == "org.freedesktop.login1.Session":
-            if property_name == "Active":
-                return dbus.Boolean(self._active)
-            elif property_name == "VTNr":
-                return dbus.UInt32(self._vtnr)
-            elif property_name == "Seat":
-                return (self._seat_id, dbus.ObjectPath(self._seat_path))
-            elif property_name == "Id":
-                return SESSION_ID
+            props = {
+                "Id": SESSION_ID,
+                "Active": dbus.Boolean(self._active),
+                "VTNr": dbus.UInt32(self._vtnr),
+                "Seat": (self._seat_id, dbus.ObjectPath(self._seat_path)),
+                "Type": "wayland",
+                "Class": "user",
+                "State": "active",
+                "Name": "user",
+                "Desktop": "KDE",
+                "Remote": dbus.Boolean(False),
+                "RemoteHost": "",
+                "RemoteUser": "",
+            }
+            if property_name in props:
+                return props[property_name]
         raise dbus.exceptions.DBusException("Unknown property", name="org.freedesktop.DBus.Error.InvalidArgs")
 
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface_name):
         if interface_name == "org.freedesktop.login1.Session":
             return {
+                "Id": SESSION_ID,
                 "Active": dbus.Boolean(self._active),
                 "VTNr": dbus.UInt32(self._vtnr),
                 "Seat": (self._seat_id, dbus.ObjectPath(self._seat_path)),
-                "Id": SESSION_ID,
+                "Type": "wayland",
+                "Class": "user",
+                "State": "active",
+                "Name": "user",
+                "Desktop": "KDE",
+                "Remote": dbus.Boolean(False),
+                "RemoteHost": "",
+                "RemoteUser": "",
             }
         return {}
 
@@ -131,12 +168,14 @@ class FakeSeat(dbus.service.Object):
         if interface_name == "org.freedesktop.login1.Seat":
             if property_name == "Id":
                 return SEAT_ID
+            if property_name == "ActiveSession":
+                return (SESSION_ID, dbus.ObjectPath(SESSION_PATH))
         raise dbus.exceptions.DBusException("Unknown property", name="org.freedesktop.DBus.Error.InvalidArgs")
 
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface_name):
         if interface_name == "org.freedesktop.login1.Seat":
-            return {"Id": SEAT_ID}
+            return {"Id": SEAT_ID, "ActiveSession": (SESSION_ID, dbus.ObjectPath(SESSION_PATH))}
         return {}
 
 class FakeManager(dbus.service.Object):
@@ -156,9 +195,13 @@ class FakeManager(dbus.service.Object):
     def ListSessions(self):
         return [(SESSION_ID, dbus.ObjectPath(SESSION_PATH), "user", dbus.UInt32(1000), SEAT_ID, dbus.UInt32(1))]
 
-    @dbus.service.method("org.freedesktop.login1.Manager", in_signature="u", out_signature="o")
+    @dbus.service.method("org.freedesktop.login1.Manager", in_signature="s", out_signature="o")
     def GetSeat(self, seat_id):
         return dbus.ObjectPath(SEAT_PATH)
+
+    @dbus.service.method("org.freedesktop.login1.Manager", in_signature="u", out_signature="b")
+    def CanReboot(self):
+        return False
 
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
     def Get(self, interface_name, property_name):
@@ -171,11 +214,12 @@ class FakeManager(dbus.service.Object):
 def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
-    name = dbus.service.BusName(BUS_NAME, bus)
+    name = dbus.service.BusName(BUS_NAME, bus, allow_replacement=True, replace_existing=True)
     session = FakeSession(bus)
     seat = FakeSeat(bus)
     manager = FakeManager(bus, session)
     print("Fake logind running", flush=True)
+    log("Fake logind running (bus=%s)" % BUS_NAME)
     loop = GLib.MainLoop()
     loop.run()
 
