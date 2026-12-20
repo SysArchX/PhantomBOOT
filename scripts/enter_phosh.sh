@@ -1100,10 +1100,10 @@ PHOCMODE
 set_phoc_mode "720x1560@60Hz" "1.5"
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 26px; min-height: 52px; }
+phosh-top-panel { padding-top: 56px; min-height: 32px; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 26px; min-height: 52px; }
+phosh-top-panel { padding-top: 56px; min-height: 32px; }
 GTKCSS
 chown 1000:1000 /home/user/.config/gtk-3.0/gtk.css /home/user/.config/gtk-4.0/gtk.css 2>/dev/null || true
 
