@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -157,6 +158,7 @@ private fun PhoshApp() {
     var updateTotalBytes by remember { mutableStateOf(0L) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateDone by remember { mutableStateOf<String?>(null) }
+    val downloadProgress by DownloadService.progress.collectAsState()
     var consoleMode by remember { mutableStateOf(false) }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var splash by remember { mutableStateOf(true) }
@@ -187,25 +189,25 @@ private fun PhoshApp() {
         updateProgress = 0
         updateDoneBytes = 0L
         updateTotalBytes = info.size
-        scope.launch {
-            val apk = withContext(Dispatchers.IO) {
-                Updater.download(context, info) { pct, done, total ->
-                    scope.launch(Dispatchers.Main) {
-                        updateProgress = pct
-                        updateDoneBytes = done
-                        updateTotalBytes = if (total > 0) total else updateTotalBytes
-                    }
+        DownloadService.start(context, info.apkUrl, info.version)
+    }
+
+    LaunchedEffect(downloadProgress) {
+        val dp = downloadProgress
+        if (dp.running) {
+            updateBusy = true
+            if (dp.pct in 0..100) updateProgress = dp.pct
+            updateDoneBytes = dp.done
+            if (dp.total > 0) updateTotalBytes = dp.total
+        } else {
+            if (updateBusy) {
+                updateBusy = false
+                if (dp.error != null) {
+                    updateDone = "Falha: ${dp.error}"
+                } else if (dp.installed) {
+                    updateDone = "Instalação iniciada"
                 }
             }
-            if (apk == null) {
-                updateBusy = false
-                updateDone = "Falha ao baixar a atualização."
-                return@launch
-            }
-            updateProgress = 100
-            val (ok, msg) = withContext(Dispatchers.IO) { Updater.installAsRoot(apk) }
-            updateBusy = false
-            updateDone = if (ok) msg else "Falha ao instalar: $msg"
         }
     }
 
