@@ -182,7 +182,7 @@ private fun PhoshApp() {
     }
 
     LaunchedEffect(Unit) {
-        RemoteDiagService.start(context)
+        try { RemoteDiagService.start(context) } catch (_: Throwable) { }
         refresh(true)
         val installResult = withContext(Dispatchers.IO) { Updater.readInstallResult() }
         if (installResult != null) {
