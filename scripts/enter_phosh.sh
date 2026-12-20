@@ -1262,9 +1262,13 @@ fi
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 56px; min-height: 32px; }
+* { box-shadow: none; text-shadow: none; }
+window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 56px; min-height: 32px; }
+* { box-shadow: none; text-shadow: none; }
+window, dialog { border-radius: 0; }
 GTKCSS
 chown 1000:1000 /home/user/.config/gtk-3.0/gtk.css /home/user/.config/gtk-4.0/gtk.css 2>/dev/null || true
 
@@ -1286,6 +1290,7 @@ _prepare_user_settings() {
                 gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothing
                 gsettings set org.gnome.desktop.lockdown disable-lock-screen true
                 gsettings set org.gnome.desktop.interface enable-animations false
+                gsettings set org.gnome.desktop.interface enable-hot-corners false
             "
         ' > /var/log/phosh-user-settings.log 2>&1 || true
         sleep 1
@@ -1554,18 +1559,18 @@ _POWER_WATCHER_PID=$!
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta gles2 (llvmpipe, multi-thread) primeiro; cai para pixman se falhar.
-run_session gles2
+# Tenta pixman primeiro (estavel, sem artefatos); cai para gles2 se falhar.
+run_session pixman
 SESSION_RC=$?
 if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "gles2 falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
     set_phoc_mode "1080x2340@60Hz" "1.75"
-    run_session gles2
+    run_session pixman
     SESSION_RC=$?
 fi
 if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman"
-    run_session pixman
+    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
+    run_session gles2
     SESSION_RC=$?
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
@@ -1581,17 +1586,17 @@ send_report "session"
 if [ -f /tmp/phosh-timeout ]; then
     log_inner "watchdog de inicio disparou; nao vou tentar gles2"
 else
-    # Se o gles2 falhou rapido, tenta o renderer pixman como alternativa.
+    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
     if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
-        log_inner "tentando novamente com renderer pixman"
+        log_inner "tentando novamente com renderer gles2"
         _start_watchdog
-        run_session pixman
+        run_session gles2
         SESSION_RC=$?
         kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
         wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
-        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
-        send_report "pixman"
+        log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
+        send_report "gles2"
     fi
 fi
 
