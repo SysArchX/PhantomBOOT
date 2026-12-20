@@ -105,6 +105,21 @@ PHOSH_UPLOAD_TOKEN=49ae688e43baec746d5e939d7667bdef python3 scripts/vps_server.p
 
 Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico no aparelho.
 
+## Novidades da v1.1.39
+
+- Renderização pixman com AFBC/direct-scanout desligados, GSK cairo e 720x1560@60 scale 1.5 (fallback 1080x2340@60 scale 1.75).
+- phoc fixado em cpu6/7 com renice -15; CSS do painel 26px/52px.
+- Wi-Fi: acorda wmtWifi no host, rfkill/ip up e log dmesg; chroot com wpa_supplicant nl80211 e NetworkManager.
+- Áudio: backup/restore do mixer ALSA, UCM HiFi Speaker e logs do PipeWire.
+- Saída limpa: mata sessão e fds de DRM/input; HWC -> 2s -> SurfaceFlinger -> 2s -> ctl.restart zygote.
+- UI Dark OLED de alto contraste e telemetria em grid 2x2.
+
+## Novidades da v1.1.38
+
+- Áudio com PipeWire (imagem não tem PulseAudio).
+- phoc.ini no caminho correto; logs de Wi-Fi/áudio em `/data/local/linux/run`.
+- `remote_agent.sh` instalado junto com os scripts.
+
 ## Novidades da v1.1.37
 
 - Execução automática em segundo plano após a primeira confirmação (funciona também no Phosh).
@@ -133,7 +148,7 @@ Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico 
 
 ## Novidades da v1.1.31
 
-- Renderização: 90 Hz nativo (phoc.ini), scale 2.25, Mesa llvmpipe multi-thread (LP_NUM_THREADS=6) com gles2 primeiro e pixman fallback.
+- Renderização: pixman padrão, 720x1560@60 scale 1.5 (fallback 1080x2340@60 scale 1.75), AFBC/direct-scanout desligados, GSK cairo e phoc em cpu6/7.
 - Notch: CSS com padding superior no phosh-top-panel para relógio/ícones abaixo da câmera.
 - Botão power: controle via backlight sysfs (sem wlr-randr), bloqueio de touchscreen, wakelock e /dev/shm tmpfs 512M.
 - Wi-Fi: não para Connsys/WMT, apenas wpa_supplicant; sockets limpos; bind de firmware; NM gerenciando wlan0.
@@ -169,7 +184,7 @@ Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico 
 ## Novidades da v1.1.17
 
 - Wi-Fi: libera mais serviços Android (wificond/wifi), derruba wlan0 antes do chroot, NM gerencia wlan0, firmware MediaTek/non-free no prepare_rootfs.
-- Áudio: libera audioserver/media, runtime dir e pulseaudio como daemon.
+- Áudio: libera audioserver/media, aplica backup do mixer ALSA, UCM HiFi Speaker e inicia PipeWire.
 - Fluidez: renderer gles2 (GPU) primeiro, direct scanout habilitado.
 
 ## Novidades da v1.1.16
@@ -195,7 +210,7 @@ Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico 
 - **Toque/artefatos**: o watchdog de botões (Volume Up/Down) agora só monitora dispositivos que tenham as teclas de volume. Antes ele lia todos os `/dev/input/event*` (inclusive o touchscreen) com `dd`/`od` para cada evento, gerando centenas de processos por segundo durante o toque e causando travamento/artefatos. Isso reduz a carga de CPU durante o uso do toque.
 - **Renderizador**: a sessão tenta o `pixman` (software, mais estável para toque) antes do `gles2`, para evitar os artefatos de renderização deste hardware.
 - **Wi-Fi**: a `wlan0` é desbloqueada (rfkill), reiniciada (down/up), o `wpa_supplicant` e o `NetworkManager` são iniciados com configuração que força o gerenciamento da interface, e os binários necessários são instalados pelo `prepare_rootfs.sh`.
-- **Áudio**: o `pulseaudio` é iniciado dentro do chroot antes da sessão; o grupo `audio` e a membership do usuário são garantidos no `prepare_rootfs.sh`.
+- **Áudio**: o PipeWire (`pipewire`, `wireplumber`, `pipewire-pulse`) é iniciado dentro do chroot antes da sessão; o grupo `audio` e a membership do usuário são garantidos no `prepare_rootfs.sh`.
 
 ## Novidades da v1.1.10
 
