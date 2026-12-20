@@ -44,7 +44,7 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.29.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.30.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
@@ -94,6 +94,14 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Wi-Fi: interface dinâmica, NM gerenciando, wpa_supplicant nl80211, rfkill.
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
+
+## Novidades da v1.1.30
+
+- Renderização: tenta gles2 (GPU) primeiro para reduzir o atraso da UI; cai para pixman se falhar.
+- Botão power: reativação da saída DSI-1 com múltiplas tentativas (wlr-randr) + fallback de backlight e wakelock.
+- Wi-Fi: retry de detecção de interface, driver nl80211,wext, bind de firmware adicional (/lib/firmware, /system/vendor/firmware).
+- Áudio: log de cartões ALSA, tentativa de UCM mt6789-mt6366, bind de firmware adicional.
+- Firmware Android bind-mounted também em /lib/firmware e /system/vendor/firmware.
 
 ## Novidades da v1.1.29
 

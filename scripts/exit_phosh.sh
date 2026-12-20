@@ -223,6 +223,9 @@ kill_chroot_processes
 unmount_with_retry "$MNT/home/user/AndroidDownloads"
 unmount_with_retry "$MNT/tmp/run-out"
 unmount_with_retry "$MNT/dev/shm"
+for _fw in /system/lib/firmware /system/vendor/firmware /lib/firmware /vendor/etc /vendor/firmware; do
+    unmount_with_retry "$MNT/$_fw"
+done
 unmount_with_retry "$MNT/sys"
 unmount_with_retry "$MNT/proc"
 unmount_with_retry "$MNT/dev/pts"
