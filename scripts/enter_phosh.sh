@@ -647,7 +647,7 @@ do_wmt_wifi_write() {
     return 1
 }
 do_wmt_wifi_write || true
-rfkill unblock all 2>/dev/null || true
+if command -v rfkill >/dev/null 2>&1; then rfkill unblock all 2>/dev/null || true; fi
 ip link set wlan0 up 2>/dev/null || true
 # Mantem o WMT/Connsys vivo (nao para wmt_launcher/conninfra_loader).
 for _wproc in wmt_launcher conninfra_loader; do
@@ -1018,12 +1018,15 @@ fi
 # Desbloqueia rfkill (se existir) e garante a interface ativa.
 if command -v rfkill >/dev/null 2>&1; then
     rfkill unblock wifi 2>/dev/null || true
-    rfkill unblock all 2>/dev/null || true
+    if command -v rfkill >/dev/null 2>&1; then rfkill unblock all 2>/dev/null || true; fi
 fi
 if command -v ip >/dev/null 2>&1; then
     ip link set "$WLAN_IF" down 2>/dev/null || true
     sleep 0.2
-    ip link set "$WLAN_IF" up 2>/dev/null || true
+    for _try in 1 2 3; do
+        ip link set "$WLAN_IF" up 2>/dev/null && break
+        sleep 0.5
+    done
 fi
 # Garante que o NetworkManager gerencie a interface Wi-Fi e controle o
 # wpa_supplicant sozinho (evita conflito de dois supplicants no mesmo wlan0).
@@ -1045,10 +1048,14 @@ if [ -x /usr/sbin/NetworkManager ]; then
     /usr/sbin/NetworkManager --no-daemon --log-level=INFO >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
-        sleep 2
-        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+        sleep 3
+        for _try in 1 2 3 4 5; do
+            nmcli device set "$WLAN_IF" managed yes 2>/dev/null && break
+            sleep 1
+        done
         nmcli radio wifi on 2>/dev/null || true
-        nmcli device connect "$WLAN_IF" 2>/dev/null || true
+        nmcli device wifi rescan 2>/dev/null || true
+        sleep 2
         nmcli device wifi rescan 2>/dev/null || true
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
@@ -1100,18 +1107,28 @@ if [ -z "$_ACARD" ]; then
 fi
 [ -n "$_ACARD" ] || _ACARD=0
 log_inner "audio: /dev/snd=$(ls /dev/snd 2>/dev/null | tr '\n' ' ') card=$_ACARD"
-log_inner "audio: aplay=$(aplay -l 2>&1 | tr '\n' ' ')"
+if command -v aplay >/dev/null 2>&1; then
+    log_inner "audio: aplay=$(aplay -l 2>&1 | tr '\n' ' ')"
+else
+    log_inner "aviso: aplay ausente na imagem (alsa-utils nao instalado)"
+fi
 # UCM antes do pipewire.
 if command -v alsaucm >/dev/null 2>&1; then
     alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
     log_inner "alsaucm: HiFi/Speaker aplicado"
+else
+    log_inner "aviso: alsaucm ausente (alsa-utils nao instalado)"
 fi
 # Aplica dump do mixer ALSA, se existir.
-if command -v alsactl >/dev/null 2>&1 && [ -f /data/local/linux/alsa_state.txt ]; then
-    alsactl -f /data/local/linux/alsa_state.txt restore >/tmp/run-out/alsactl-restore.log 2>&1 || true
-    log_inner "alsactl restore aplicado de /data/local/linux/alsa_state.txt"
+if [ -f /data/local/linux/alsa_state.txt ]; then
+    if command -v alsactl >/dev/null 2>&1; then
+        alsactl -f /data/local/linux/alsa_state.txt restore >/tmp/run-out/alsactl-restore.log 2>&1 || true
+        log_inner "alsactl restore aplicado de /data/local/linux/alsa_state.txt"
+    else
+        log_inner "aviso: alsactl ausente; mixer segue padrao"
+    fi
 else
-    log_inner "aviso: alsactl/alsa_state.txt indisponivel; mixer segue padrao"
+    log_inner "aviso: alsa_state.txt indisponivel; mixer segue padrao"
 fi
 # Unmute/volume dos controles do speaker (tenta apenas controles existentes).
 if command -v amixer >/dev/null 2>&1; then
@@ -1123,8 +1140,37 @@ if command -v amixer >/dev/null 2>&1; then
                 ;;
         esac
     done
+else
+    log_inner "aviso: amixer ausente (alsa-utils nao instalado)"
 fi
+# Tenta instalar pacotes de audio uma vez, se estiverem ausentes.
+if ! command -v pipewire >/dev/null 2>&1; then
+    if [ ! -f /tmp/run-out/.audio-pkgs-tried ]; then
+        : > /tmp/run-out/.audio-pkgs-tried
+        if command -v apt-get >/dev/null 2>&1; then
+            log_inner "audio: pipewire ausente; tentando instalar pacotes via apt-get..."
+            (
+                apt-get update >/tmp/run-out/apt-update.log 2>&1 && \
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                    pipewire wireplumber pipewire-pulse alsa-utils >/tmp/run-out/apt-install.log 2>&1
+            ) &
+            _aptpid=$!
+            _aptwait=0
+            while kill -0 "$_aptpid" 2>/dev/null && [ "$_aptwait" -lt 120 ]; do
+                sleep 1; _aptwait=$((_aptwait + 1))
+            done
+            if kill -0 "$_aptpid" 2>/dev/null; then
+                kill "$_aptpid" 2>/dev/null || true
+                log_inner "aviso: instalacao de audio excedeu 120s; abortada"
+            else
+                log_inner "audio: tentativa de instalacao concluida (veja apt-install.log)"
+            fi
+        fi
+    fi
+fi
+
 if command -v pipewire >/dev/null 2>&1; then
+    log_inner "audio: pipewire encontrado em $(command -v pipewire)"
     # Garante o grupo audio e membership do user.
     getent group audio >/dev/null 2>&1 || groupadd --system audio 2>/dev/null || true
     usermod -aG audio user 2>/dev/null || true
@@ -1308,7 +1354,7 @@ run_session() {
         export WLR_RENDERER_ALLOW_SOFTWARE=1
         export LIBGL_ALWAYS_SOFTWARE=1
         export GALLIUM_DRIVER=llvmpipe
-        export LP_NUM_THREADS=6
+        export LP_NUM_THREADS=8
         export WLR_DRM_NO_MODIFIERS=1
         export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
         export WLR_DRM_NO_ATOMIC=1
@@ -1508,18 +1554,18 @@ _POWER_WATCHER_PID=$!
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta pixman primeiro (mais estavel/rapido neste hardware); cai para gles2 se falhar.
-run_session pixman
+# Tenta gles2 (llvmpipe, multi-thread) primeiro; cai para pixman se falhar.
+run_session gles2
 SESSION_RC=$?
 if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+    log_inner "gles2 falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
     set_phoc_mode "1080x2340@60Hz" "1.75"
-    run_session pixman
+    run_session gles2
     SESSION_RC=$?
 fi
 if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
-    run_session gles2
+    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman"
+    run_session pixman
     SESSION_RC=$?
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
@@ -1535,17 +1581,17 @@ send_report "session"
 if [ -f /tmp/phosh-timeout ]; then
     log_inner "watchdog de inicio disparou; nao vou tentar gles2"
 else
-    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
+    # Se o gles2 falhou rapido, tenta o renderer pixman como alternativa.
     if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
-        log_inner "tentando novamente com renderer gles2"
+        log_inner "tentando novamente com renderer pixman"
         _start_watchdog
-        run_session gles2
+        run_session pixman
         SESSION_RC=$?
         kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
         wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-        log_inner "phosh-session (gles2) terminou (rc=$SESSION_RC)"
-        tail -100 /var/log/phosh-session.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-gles2: $_l"; done
-        send_report "gles2"
+        log_inner "phosh-session (pixman) terminou (rc=$SESSION_RC)"
+        tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
+        send_report "pixman"
     fi
 fi
 
@@ -1641,17 +1687,10 @@ _power_toggle() {
     echo on > "$RUN_DIR/power.state" 2>/dev/null || true
     rm -f "$RUN_DIR/power-brightness" "$RUN_DIR/power-touchmodes" 2>/dev/null || true
     _pdevs=0
+    # Monitora todos os eventos de input e filtra KEY_POWER (code 116) sem
+    # depender da capability (o bit pode estar em qualquer word).
     for _dev in /dev/input/event*; do
         [ -c "$_dev" ] || continue
-        _evname="${_dev##*/}"
-        _cap="/sys/class/input/$_evname/device/capabilities/key"
-        [ -r "$_cap" ] || continue
-        set -- $(cat "$_cap" 2>/dev/null)
-        _wi=$(( 116 / 64 )); _bi=$(( 116 % 64 ))
-        [ $# -gt "$_wi" ] || continue
-        eval "_wv=\${$((_wi + 1))}"
-        _val=$(( 16#$_wv )) 2>/dev/null || continue
-        [ $(( (_val >> _bi) & 1 )) -eq 1 ] || continue
         _pdevs=$((_pdevs + 1))
         _power_log "monitorando KEY_POWER em $_dev"
         (
@@ -1676,60 +1715,15 @@ _power_toggle() {
 _OUTER_POWER_PID=$!
 log "watcher de power (Android) iniciado (pid $_OUTER_POWER_PID)"
 
-# Watcher de afinidade/prioridade no HOST (funciona mesmo com PID namespace).
-_cpu_log() { printf '[%s] [cpu] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*" >> "$RUN_DIR/cpu-affinity.log" 2>/dev/null || true; }
-_cpu_apply() {
-    _pid="$1"; _mask="$2"; _nice="$3"; _tag="$4"
-    _ok=0
-    if command -v taskset >/dev/null 2>&1 && taskset -pc "$_mask" "$_pid" >/dev/null 2>&1; then
-        _ok=1
-    else
-        for _tb in /usr/bin/taskset /bin/taskset; do
-            if [ -x "$MNT$_tb" ] && chroot "$MNT" "$_tb" -pc "$_mask" "$_pid" >/dev/null 2>&1; then
-                _ok=1; break
-            fi
-        done
-    fi
-    [ "$_ok" = 1 ] || return 1
-    if [ -n "$_nice" ]; then
-        renice -n "$_nice" -p "$_pid" >/dev/null 2>&1 || \
-            chroot "$MNT" /usr/bin/renice -n "$_nice" -p "$_pid" >/dev/null 2>&1 || true
-    fi
-    _cpu_log "$_tag pid=$_pid mask=$_mask nice=${_nice:-0}"
-    printf '%s %s\n' "$_pid" "$_tag" >> "$RUN_DIR/.cpu-seen" 2>/dev/null || true
-    return 0
-}
-rm -f "$RUN_DIR/.cpu-seen" 2>/dev/null || true
-: > "$RUN_DIR/cpu-affinity.log" 2>/dev/null || true
-(
-    for _c in 6 7; do
-        [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && \
-            echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
-    done
-    while :; do
-        for _commf in /proc/[0-9]*/comm; do
-            [ -r "$_commf" ] || continue
-            _pid="${_commf#/proc/}"; _pid="${_pid%/comm}"
-            _comm="$(cat "$_commf" 2>/dev/null || true)"
-            case "$_comm" in
-                phoc) _mask="6,7"; _nice="-15" ;;
-                phosh-session|phosh|squeekboard) _mask="4-7"; _nice="-5" ;;
-                *) continue ;;
-            esac
-            if grep -Fqx "$_pid $_comm" "$RUN_DIR/.cpu-seen" 2>/dev/null; then
-                continue
-            fi
-            if _cpu_apply "$_pid" "$_mask" "$_nice" "$_comm"; then
-                :
-            else
-                printf '%s %s\n' "$_pid" "$_comm" >> "$RUN_DIR/.cpu-failed" 2>/dev/null || true
-            fi
-        done
-        sleep 0.5
-    done
-) &
-_CPU_WATCHER_PID=$!
-log "watcher de CPU (phoc->cpu6,7; phosh->cpu4-7) iniciado (pid $_CPU_WATCHER_PID)"
+# Watcher de afinidade desativado: restringir o phoc a 2 nucleos piora a
+# renderizacao por software e pode causar soft reboot (starvation do Android).
+# Mantemos apenas o governor performance nos nucleos grandes.
+for _c in 6 7; do
+    [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && \
+        echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
+done
+log "governor performance aplicado nos nucleos 6,7 (sem restricao de afinidade)"
+_CPU_WATCHER_PID=""
 
 SESSION_RC=1
 UNSHARE_BIN=""
