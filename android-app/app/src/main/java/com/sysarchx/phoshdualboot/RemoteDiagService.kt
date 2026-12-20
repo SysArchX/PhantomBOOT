@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -34,6 +36,8 @@ class RemoteDiagService : Service() {
 
         @Volatile var pending: RemoteCommand? = null
         @Volatile var lastResult: String? = null
+        @Volatile var autoRun: Boolean = false
+        @Volatile var executing: Boolean = false
 
         fun start(context: Context) {
             val i = Intent(context, RemoteDiagService::class.java)
@@ -118,6 +122,7 @@ class RemoteDiagService : Service() {
 
     private fun poll() {
         if (pending != null) return
+        if (executing) return
         val device = (android.os.Build.MODEL + "_" + android.os.Build.SERIAL).replace(Regex("[^A-Za-z0-9._-]"), "_")
         val url = URL(VPS_URL.trimEnd('/') + "/remote/pending?device=$device")
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -136,9 +141,25 @@ class RemoteDiagService : Service() {
         val cmd = lines.drop(1).joinToString("\n").trim()
         if (cmd.isBlank()) return
         val rc = RemoteCommand(id, "Comando remoto", cmd)
-        pending = rc
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID + 1, buildNotification("Ponte Remota VPS: Comando pendente", rc.description))
+        if (autoRun) {
+            executing = true
+            scope.launch {
+                val out = withContext(Dispatchers.IO) {
+                    try {
+                        val r = Shell.cmd(rc.command).exec()
+                        (r.out + r.err).joinToString("\n")
+                    } catch (e: Throwable) {
+                        e.message ?: "erro"
+                    }
+                }
+                reportResult(rc.id, out)
+                executing = false
+            }
+        } else {
+            pending = rc
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID + 1, buildNotification("Ponte Remota VPS: Comando pendente", rc.description))
+        }
     }
 
     fun sendResult(id: String, output: String) {
