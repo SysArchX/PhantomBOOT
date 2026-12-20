@@ -950,44 +950,63 @@ backend=wpa_supplicant
 NMCONF
 if [ -x /usr/sbin/NetworkManager ]; then
     # NetworkManager gerencia o Wi-Fi (e o wpa_supplicant) por conta propria.
-    /usr/sbin/NetworkManager --no-daemon >/var/log/nm.log 2>&1 &
+    /usr/sbin/NetworkManager --no-daemon >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!)"
-    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true; nmcli radio wifi on 2>/dev/null || true ) &
+    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true; nmcli radio wifi on 2>/dev/null || true; nmcli device wifi rescan 2>/dev/null || true ) &
+    # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
+    (
+        sleep 12
+        {
+            echo "===== wifi diag ($(date)) ====="
+            echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>/dev/null
+            echo "--- nmcli device status ---"; nmcli device status 2>&1
+            echo "--- nmcli device wifi list ---"; nmcli device wifi list 2>&1
+            echo "--- nmcli connection ---"; nmcli connection show 2>&1
+            echo "--- nmcli general ---"; nmcli general status 2>&1
+        } > /tmp/run-out/wifi-diag.txt 2>&1
+    ) &
 else
     if [ -x /usr/sbin/wpa_supplicant ]; then
-        /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
+        /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
         log_inner "wpa_supplicant iniciado (pid $!) (driver nl80211,wext)"
     else
         log_inner "aviso: wpa_supplicant/NetworkManager ausentes; Wi-Fi pode nao aparecer no Phosh"
     fi
 fi
-# Audio (PulseAudio) dentro do chroot, para o Phosh ter som.
+# Audio (PipeWire) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
     chown -R root:audio /dev/snd 2>/dev/null || true
     chmod -R 0666 /dev/snd/* 2>/dev/null || true
 fi
-# UCM antes do pulseaudio.
+# UCM antes do pipewire.
 if command -v alsaucm >/dev/null 2>&1; then
     alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
 fi
-if command -v pulseaudio >/dev/null 2>&1; then
+if command -v pipewire >/dev/null 2>&1; then
     # Garante o grupo audio e membership do user.
     getent group audio >/dev/null 2>&1 || groupadd --system audio 2>/dev/null || true
     usermod -aG audio user 2>/dev/null || true
-    mkdir -p /run/user/1000/pulse 2>/dev/null || true
+    mkdir -p /run/user/1000/pipewire 2>/dev/null || true
     chown -R 1000:1000 /run/user/1000 2>/dev/null || true
-    pkill -u user pulseaudio 2>/dev/null || true
+    chmod 0700 /run/user/1000 2>/dev/null || true
+    # Encerra instancias anteriores.
+    pkill -u user pipewire 2>/dev/null || true
+    pkill -u user wireplumber 2>/dev/null || true
+    pkill -u user pipewire-pulse 2>/dev/null || true
     sleep 0.3
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --start --exit-idle-time=-1 --daemonize=yes' >/var/log/pulse.log 2>&1 || true
-    sleep 0.5
-    log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
-    # Tenta expor o alto-falante ALSA real (em vez de auto_null).
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _line=$(aplay -l 2>/dev/null | grep -m1 "^card"); _c=$(printf "%s" "$_line" | sed -n "s/^card \([0-9]*\):.*/\1/p"); _d=$(printf "%s" "$_line" | sed -n "s/.*device \([0-9]*\):.*/\1/p"); [ -z "$_d" ] && _d=0; if [ -n "$_c" ]; then pactl load-module module-alsa-sink device=hw:$_c,$_d 2>/dev/null || true; fi; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
+    # Inicia o PipeWire e o gerenciador de sessao.
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup pipewire >/tmp/run-out/pipewire.log 2>&1 &' || true
+    sleep 1
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup wireplumber >/tmp/run-out/wireplumber.log 2>&1 &' || true
+    sleep 1
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup pipewire-pulse >/tmp/run-out/pipewire-pulse.log 2>&1 &' || true
+    sleep 1
+    log_inner "audio: pipewire=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pgrep -x pipewire >/dev/null && echo running || echo stopped' 2>/dev/null) wireplumber=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pgrep -x wireplumber >/dev/null && echo running || echo stopped' 2>/dev/null)"
     log_inner "audio: aplay=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; aplay -l 2>/dev/null | tr "\n" " "' 2>/dev/null)"
-    log_inner "audio: pulse=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null) sinks=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pactl list sinks short 2>/dev/null' 2>/dev/null)"
+    log_inner "audio: pactl=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pactl list sinks short 2>/dev/null' 2>/dev/null)"
 else
-    log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
+    log_inner "aviso: pipewire ausente; audio pode nao funcionar no Phosh"
 fi
 
 # Evita o console/blanking do kernel desligar o display de forma irrecuperavel.
@@ -1016,12 +1035,18 @@ fi
 
 # phoc.ini: 90 Hz nativo no painel DSI-1, scale 2.25.
 mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
-cat > /home/user/phoc.ini <<'PHOCINI'
+cat > /home/user/.config/phoc.ini <<'PHOCINI'
 [output:DSI-1]
 mode=1080x2340@60Hz
 scale=2.0
 PHOCINI
-chown 1000:1000 /home/user/phoc.ini 2>/dev/null || true
+cp /home/user/.config/phoc.ini /home/user/phoc.ini 2>/dev/null || true
+cat > /home/user/.config/phoc/phoc.ini <<'PHOCINI'
+[output:DSI-1]
+mode=1080x2340@60Hz
+scale=2.0
+PHOCINI
+chown -R 1000:1000 /home/user/.config/phoc.ini /home/user/phoc.ini /home/user/.config/phoc 2>/dev/null || true
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 28px; min-height: 54px; }
@@ -1320,6 +1345,13 @@ fi
 
 log_inner "--- seatd.log (tail) ---"
 tail -60 /var/log/seatd.log 2>/dev/null || true
+# Copia logs de Wi-Fi/audio para local recuperavel no Android (RUN_DIR).
+cp -f /var/log/nm.log /tmp/run-out/nm.log 2>/dev/null || true
+cp -f /var/log/wpa.log /tmp/run-out/wpa.log 2>/dev/null || true
+cp -f /var/log/ucm.log /tmp/run-out/ucm.log 2>/dev/null || true
+cp -f /var/log/pipewire*.log /tmp/run-out/ 2>/dev/null || true
+cp -f /var/log/seatd.log /tmp/run-out/seatd.log 2>/dev/null || true
+[ -f /tmp/run-out/wifi-diag.txt ] || true
 send_report "final"
 
 kill "$SEATD_PID" 2>/dev/null || true
