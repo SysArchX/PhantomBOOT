@@ -65,7 +65,12 @@ class RemoteDiagService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        startForeground(NOTIF_ID, buildNotification("Ponte Remota VPS: Ativa", "Aguardando comandos…"))
+        try {
+            startForeground(NOTIF_ID, buildNotification("Ponte Remota VPS: Ativa", "Aguardando comandos…"))
+        } catch (_: Throwable) {
+            stopSelf()
+            return
+        }
         job = scope.launch {
             while (isActive) {
                 try {
