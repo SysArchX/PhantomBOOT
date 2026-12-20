@@ -100,6 +100,7 @@ private fun PhoshApp() {
     val scope = rememberCoroutineScope()
 
     var phase by remember { mutableStateOf(Phase.CHECKING) }
+    var selectedEnv by remember { mutableStateOf("phosh") }
     var status by remember { mutableStateOf(DeviceStatus()) }
     var showConfirm by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
@@ -131,6 +132,10 @@ private fun PhoshApp() {
         }
     }
 
+    var showInstallPkg by remember { mutableStateOf(false) }
+    var installPkgStage by remember { mutableStateOf("") }
+    var installPkgProgress by remember { mutableStateOf(-1f) }
+    var installPkgError by remember { mutableStateOf<String?>(null) }
     var showImport by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf<String?>(null) }
@@ -360,6 +365,16 @@ private fun PhoshApp() {
 
             Spacer(Modifier.height(20.dp))
 
+            SectionLabel("Ambiente gráfico")
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                EnvCard("SxMo", "Ultraleve", selectedEnv == "sxmo", Modifier.weight(1f)) { selectedEnv = "sxmo" }
+                EnvCard("Phosh", "GNOME Mobile", selectedEnv == "phosh", Modifier.weight(1f)) { selectedEnv = "phosh" }
+                EnvCard("Plasma", "KDE Mobile", selectedEnv == "plasma", Modifier.weight(1f)) { selectedEnv = "plasma" }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
             if (phase == Phase.CHECKING) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
@@ -443,7 +458,7 @@ private fun PhoshApp() {
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
             ) {
-                Text("Iniciar Dual-Boot (Debian Phosh)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Iniciar Sistema", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -498,13 +513,32 @@ private fun PhoshApp() {
                             launchError = null
                             launchLog = ""
                             consoleLines = emptyList()
-                            consoleMode = true
-                            phase = Phase.LAUNCHING
-                            LogReporter.start(context)
                             scope.launch {
+                                val binaryOk = withContext(Dispatchers.IO) { RootManager.checkEnvironmentBinary(selectedEnv) }
+                                if (!binaryOk) {
+                                    showInstallPkg = true
+                                    installPkgStage = "Preparando…"
+                                    installPkgProgress = -1f
+                                    installPkgError = null
+                                    val (ok, msg) = withContext(Dispatchers.IO) {
+                                        RootManager.installEnvironmentPackages(context, selectedEnv) { stage, progress ->
+                                            scope.launch(Dispatchers.Main) {
+                                                installPkgStage = stage
+                                                installPkgProgress = progress
+                                            }
+                                        }
+                                    }
+                                    if (!ok) {
+                                        installPkgError = msg
+                                        return@launch
+                                    }
+                                    showInstallPkg = false
+                                }
+                                consoleMode = true
+                                phase = Phase.LAUNCHING
+                                LogReporter.start(context)
                                 val (ok, msg) = withContext(Dispatchers.IO) {
-                                    val result = RootManager.launchDualBoot(context)
-                                    // give it a moment then capture log tail for UI
+                                    val result = RootManager.launchDualBoot(context, selectedEnv)
                                     Thread.sleep(1200)
                                     result
                                 }
@@ -516,14 +550,8 @@ private fun PhoshApp() {
                                     launchError = msg
                                     refresh(true)
                                 } else {
-                                    // script was spawned; keep LAUNCHING briefly and show log
                                     val alive = withContext(Dispatchers.IO) { RootManager.isLaunchAlive() }
-                                    if (!alive) {
-                                        // may have already switched display; show log anyway
-                                        phase = Phase.LAUNCHED
-                                    } else {
-                                        phase = Phase.LAUNCHED
-                                    }
+                                    phase = Phase.LAUNCHED
                                 }
                             }
                         },
@@ -676,6 +704,33 @@ private fun PhoshApp() {
                 },
                 dismissButton = {
                     TextButton(onClick = { RemoteDiagService.pending = null; remoteCmd = null }, enabled = !remoteRunning) { Text("Recusar") }
+                },
+            )
+        }
+
+        if (showInstallPkg) {
+            AlertDialog(
+                onDismissRequest = { if (installPkgError != null) showInstallPkg = false },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Instalando pacotes…", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column {
+                        Text(installPkgStage.ifBlank { "Processando…" }, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        if (installPkgProgress in 0f..1f) {
+                            LinearProgressIndicator(progress = { installPkgProgress }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        installPkgError?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (installPkgError != null) TextButton(onClick = { showInstallPkg = false }) { Text("Fechar") }
                 },
             )
         }
@@ -902,6 +957,25 @@ private fun StatusTile(
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun EnvCard(title: String, subtitle: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(24.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else CardBorder),
+        onClick = onClick,
+    ) {
+        Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

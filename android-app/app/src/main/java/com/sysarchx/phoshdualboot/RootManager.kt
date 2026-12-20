@@ -31,6 +31,7 @@ object RootManager {
     const val BIN_DIR = "$BASE_DIR/bin"
     const val RUN_DIR = "$BASE_DIR/run"
     const val LOG_PATH = "$BASE_DIR/boot.log"
+    const val SELECTED_DE_PATH = "$BASE_DIR/selected_de.conf"
 
     private const val DEVICE_SCRIPTS_MARKER = "PHOSHDUALBOOT_SCRIPTS_OK"
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
@@ -349,13 +350,46 @@ object RootManager {
         }
     }
 
-    fun launchDualBoot(context: Context): Pair<Boolean, String> {
+    fun setSelectedEnvironment(env: String): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        val allowed = setOf("sxmo", "phosh", "plasma")
+        if (env !in allowed) return Pair(false, "Ambiente inválido: $env")
+        val cmd = "mkdir -p ${q(BASE_DIR)} && printf '%s\\n' ${q(env)} > ${q(SELECTED_DE_PATH)} && chmod 0644 ${q(SELECTED_DE_PATH)} && echo PHOSHDUALBOOT_DE_OK"
+        val result = Shell.cmd(cmd).exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("PHOSHDUALBOOT_DE_OK")) {
+            Pair(true, env)
+        } else {
+            Pair(false, output.ifBlank { "Falha ao salvar ambiente." })
+        }
+    }
+
+    fun checkEnvironmentBinary(env: String): Boolean {
+        if (!requestRoot()) return false
+        val binary = when (env) {
+            "sxmo" -> "sway"
+            "plasma" -> "startplasma-mobile"
+            else -> "phosh-session"
+        }
+        val cmd = "if [ -f ${q(IMAGE_PATH)} ]; then " +
+            "MNT=${q(BASE_DIR)}/mnt; " +
+            "mkdir -p \$MNT; " +
+            "if ! mountpoint -q \$MNT 2>/dev/null; then losetup -f --show ${q(IMAGE_PATH)} >/tmp/loop 2>/dev/null; L=\$(cat /tmp/loop 2>/dev/null); mount -t ext4 -o rw,noatime \$L \$MNT 2>/dev/null || true; fi; " +
+            "chroot \$MNT /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v $binary >/dev/null 2>&1' && echo yes; " +
+            "umount \$MNT 2>/dev/null || true; " +
+            "fi"
+        val out = Shell.cmd(cmd).exec().getOut()
+        return out.any { it.trim() == "yes" }
+    }
+
+    fun launchDualBoot(context: Context, environment: String = "phosh"): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
         // Sempre regrava os scripts e binários com os assets da versão atual.
         val scripts = installScripts(context)
         if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
         val binaries = installBinaries(context)
         if (!binaries.first) return Pair(false, binaries.second ?: "Falha ao instalar binários.")
+        setSelectedEnvironment(environment)
         val command = buildString {
             append("mkdir -p ${q(RUN_DIR)} || exit 1\n")
             append(": > ${q(LOG_PATH)} 2>/dev/null || true\n")
@@ -375,6 +409,43 @@ object RootManager {
             Pair(true, "Transferência iniciada.")
         } else {
             Pair(false, output.ifBlank { "Falha ao iniciar o script de entrada." })
+        }
+    }
+
+    fun installEnvironmentPackages(
+        context: Context,
+        environment: String,
+        onProgress: (String, Float) -> Unit,
+    ): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        val packages = when (environment) {
+            "sxmo" -> "sxmo-utils sway wofi foot lisgd wvkbd"
+            "plasma" -> "plasma-mobile kwin-wayland maliit-keyboard konsole"
+            else -> "phosh-core phoc squeekboard"
+        }
+        val mountPoint = "$BASE_DIR/mnt"
+        val script = buildString {
+            append("set -e\n")
+            append("mkdir -p $mountPoint\n")
+            append("if ! mountpoint -q $mountPoint 2>/dev/null; then\n")
+            append("  L=\$(losetup -f --show $IMAGE_PATH) || exit 1\n")
+            append("  echo \$L > /tmp/phoshdualboot-loop\n")
+            append("  mount -t ext4 -o rw,noatime \$L $mountPoint || exit 1\n")
+            append("fi\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update' \n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends $packages'\n")
+            append("sync\n")
+            append("umount $mountPoint 2>/dev/null || true\n")
+            append("if [ -f /tmp/phoshdualboot-loop ]; then losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop; fi\n")
+            append("echo PHOSHDUALBOOT_PKG_OK\n")
+        }
+        onProgress("Montando imagem…", -1f)
+        val result = Shell.cmd(script).exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("PHOSHDUALBOOT_PKG_OK")) {
+            Pair(true, "Pacotes instalados.")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao instalar pacotes." })
         }
     }
 

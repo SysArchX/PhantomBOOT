@@ -15,6 +15,13 @@ export PATH
 IMG="${PHOSH_IMG:-/data/local/linux/debian-phosh.img}"
 BASE="${PHOSH_BASE:-/data/local/linux}"
 MNT="${PHOSH_MNT:-$BASE/mnt}"
+# Ambiente grafico escolhido no app (sxmo, phosh ou plasma)
+SELECTED_DE="$(cat "$BASE/selected_de.conf" 2>/dev/null | tr -d '[:space:]')"
+case "$SELECTED_DE" in
+    sxmo|phosh|plasma) ;;
+    *) SELECTED_DE="phosh" ;;
+esac
+log "ambiente grafico selecionado: $SELECTED_DE"
 RUN_DIR="$BASE/run"
 LOCK_DIR="$BASE/.phoshdualboot.lock"
 
@@ -108,6 +115,9 @@ cleanup() {
     CLEANED=1
     if [ -n "${_CPU_WATCHER_PID:-}" ]; then
         kill "$_CPU_WATCHER_PID" 2>/dev/null || true
+    fi
+    if [ -n "${_CPU_AFFINITY_PID:-}" ]; then
+        kill "$_CPU_AFFINITY_PID" 2>/dev/null || true
     fi
 
     if [ "$SERVICES_STOPPED" = 1 ] && [ -f "$EXIT_SCRIPT" ]; then
@@ -1371,17 +1381,34 @@ run_session() {
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
         export GSK_RENDERER=cairo
+        _de="${PHOSH_SELECTED_DE:-phosh}"
+        case "$_de" in
+            sxmo)
+                if command -v sxmo_winit.sh >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
+                elif command -v sway >/dev/null 2>&1; then _cmd="sway"
+                else _cmd="phosh-session"; fi
+                ;;
+            plasma)
+                if command -v startplasma-mobile >/dev/null 2>&1; then _cmd="dbus-run-session startplasma-mobile"
+                elif command -v kwin_wayland >/dev/null 2>&1; then _cmd="kwin_wayland"
+                else _cmd="phosh-session"; fi
+                ;;
+            *)
+                _cmd="phosh-session"
+                ;;
+        esac
+        log_inner "ambiente selecionado: $_de -> $_cmd"
         if [ -S /run/user/1000/bus ]; then
             if command -v nice >/dev/null 2>&1; then
-                exec nice -n -10 phosh-session
+                exec nice -n -10 $_cmd
             else
-                exec phosh-session
+                exec $_cmd
             fi
         fi
         if command -v nice >/dev/null 2>&1; then
-            exec nice -n -10 dbus-run-session -- phosh-session
+            exec nice -n -10 dbus-run-session -- $_cmd
         else
-            exec dbus-run-session -- phosh-session
+            exec dbus-run-session -- $_cmd
         fi
     ' >> "$_slog" 2>&1
     _rc=$?
@@ -1729,6 +1756,21 @@ for _c in 6 7; do
 done
 log "governor performance aplicado nos nucleos 6,7 (sem restricao de afinidade)"
 _CPU_WATCHER_PID=""
+# Watcher de afinidade: aplica taskset -pc 6,7 e renice -15 no compositor
+# (sway, phoc ou kwin_wayland) quando ele aparecer, sem restringir outros.
+(
+    while :; do
+        for _pn in sway phoc kwin_wayland; do
+            for _pid in $(pidof "$_pn" 2>/dev/null); do
+                taskset -pc 6,7 "$_pid" >/dev/null 2>&1 || true
+                renice -n -15 -p "$_pid" >/dev/null 2>&1 || true
+            done
+        done
+        sleep 2
+    done
+) &
+_CPU_AFFINITY_PID=$!
+log "watcher de afinidade (cpu6,7) iniciado (pid $_CPU_AFFINITY_PID)"
 
 SESSION_RC=1
 UNSHARE_BIN=""
@@ -1762,28 +1804,28 @@ log "unshare selecionado: ${UNSHARE_PREFIX:-nenhum}; modo=$_unshare_mode"
 
 case "$_unshare_mode" in
     pid-fork-mountproc)
-        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 PHOSH_SELECTED_DE="$SELECTED_DE" $UNSHARE_PREFIX --pid --fork --mount-proc chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-fork)
-        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 PHOSH_SELECTED_DE="$SELECTED_DE" $UNSHARE_PREFIX --pid --fork chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-fork-short)
-        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX -p -f chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 PHOSH_SELECTED_DE="$SELECTED_DE" $UNSHARE_PREFIX -p -f chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid)
-        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 PHOSH_SELECTED_DE="$SELECTED_DE" $UNSHARE_PREFIX --pid chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     pid-short)
-        PHOSH_IN_PIDNS=1 $UNSHARE_PREFIX -p chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=1 PHOSH_SELECTED_DE="$SELECTED_DE" $UNSHARE_PREFIX -p chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
     none)
         log "aviso: unshare indisponivel/incompativel; iniciando sem PID namespace"
-        PHOSH_IN_PIDNS=0 chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
+        PHOSH_IN_PIDNS=0 PHOSH_SELECTED_DE="$SELECTED_DE" chroot "$MNT" /bin/bash /tmp/phosh-inner.sh
         SESSION_RC=$?
         ;;
 esac
@@ -1841,6 +1883,7 @@ rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 if [ -n "${_OUTER_POWER_PID:-}" ]; then kill "$_OUTER_POWER_PID" 2>/dev/null || true; wait "$_OUTER_POWER_PID" 2>/dev/null || true; fi
 if [ -n "${_CPU_WATCHER_PID:-}" ]; then kill "$_CPU_WATCHER_PID" 2>/dev/null || true; wait "$_CPU_WATCHER_PID" 2>/dev/null || true; fi
+if [ -n "${_CPU_AFFINITY_PID:-}" ]; then kill "$_CPU_AFFINITY_PID" 2>/dev/null || true; wait "$_CPU_AFFINITY_PID" 2>/dev/null || true; fi
 for _p in /proc/[0-9]*; do
     [ -d "$_p" ] || continue
     _cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null || true)"
