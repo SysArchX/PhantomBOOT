@@ -319,6 +319,23 @@ if [ -s "$RUN_DIR/input_modes" ]; then
     rm -f "$RUN_DIR/input_modes" 2>/dev/null || true
 fi
 
+# Restaura brilho e modo do touchscreen se o botao power deixou a tela apagada.
+if [ -s "$RUN_DIR/power-touchmodes" ]; then
+    while read -r _ptm _pts; do
+        [ -n "${_pts:-}" ] || continue
+        [ -c "$_pts" ] || continue
+        chmod "$_ptm" "$_pts" 2>/dev/null || true
+    done < "$RUN_DIR/power-touchmodes"
+fi
+if [ -s "$RUN_DIR/power-brightness" ]; then
+    while read -r _pbv _pbf; do
+        [ -n "${_pbf:-}" ] || continue
+        [ -w "$_pbf" ] 2>/dev/null || continue
+        echo "$_pbv" > "$_pbf" 2>/dev/null || true
+    done < "$RUN_DIR/power-brightness"
+fi
+rm -f "$RUN_DIR/power-touchmodes" "$RUN_DIR/power-brightness" "$RUN_DIR/power.state" 2>/dev/null || true
+
 # Ordem estrita: HWC/composer -> 2s -> surfaceflinger -> 2s -> ctl.restart zygote.
 if [ -s "$RUN_DIR/stopped_hwc" ]; then
     while IFS= read -r _svc; do
@@ -348,6 +365,10 @@ fi
 # Devolve o controle do Wi-Fi a One UI.
 start wpa_supplicant 2>/dev/null || true
 start vendor.wpa_supplicant 2>/dev/null || true
+for _wsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy; do
+    start "$_wsvc" 2>/dev/null || true
+done
+log "servicos Wi-Fi do Android religados"
 
 sleep 1
 

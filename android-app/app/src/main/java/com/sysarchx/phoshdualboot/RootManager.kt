@@ -349,7 +349,13 @@ object RootManager {
         }
     }
 
-    fun launchDualBoot(): Pair<Boolean, String> {
+    fun launchDualBoot(context: Context): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        // Sempre regrava os scripts e binários com os assets da versão atual.
+        val scripts = installScripts(context)
+        if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
+        val binaries = installBinaries(context)
+        if (!binaries.first) return Pair(false, binaries.second ?: "Falha ao instalar binários.")
         val command = buildString {
             append("mkdir -p ${q(RUN_DIR)} || exit 1\n")
             append(": > ${q(LOG_PATH)} 2>/dev/null || true\n")
