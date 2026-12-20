@@ -163,6 +163,7 @@ Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
 - v1.1.13: watchdog de panic button monitora só dispositivos com teclas de volume (evita ler o touchscreen a cada toque, que causava artefatos/travamento); renderizador pixman antes do gles2; Wi-Fi com rfkill + wlan0 up/down + NM gerenciando a interface; PulseAudio iniciado no chroot com grupo audio; prepare_rootfs instala pulseaudio, alsa-utils, network-manager, wpasupplicant, rfkill, iproute2 e adiciona user ao grupo audio.
 - v1.1.29: watchdog usa `getevent`, estado global de Volume Up/Down e capabilities de 64 bits; watcher do power usa `getevent` e alterna DSI-1 via `wlr-randr`; canal remoto VPS -> aparelho com agente e fila de comandos.
 - v1.1.38: áudio com PipeWire (imagem não tem PulseAudio); phoc.ini no caminho correto; logs de Wi-Fi/áudio em `/data/local/linux/run`; `remote_agent.sh` instalado no aparelho.
+- v1.1.40: CSS do painel superior do Phosh com `padding-top: 56px` e `min-height: 32px` para o relógio sair de baixo do notch.
 - v1.1.39: pixman com AFBC/direct-scanout desligados, GSK cairo, 720x1560@60 scale 1.5 (fallback 1080x2340@60 scale 1.75), phoc em cpu6/7 com renice -15; Wi-Fi acorda wmtWifi no host e inicia wpa_supplicant nl80211 + NM; backup/restore do mixer ALSA e UCM; saída mata sessão/fds de DRM/input e usa HWC -> SurfaceFlinger -> ctl.restart zygote.
 
 ## Como testar/validar aqui
