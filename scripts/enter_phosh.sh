@@ -106,6 +106,9 @@ cleanup() {
         exit "$_rc"
     fi
     CLEANED=1
+    if [ -n "${_CPU_WATCHER_PID:-}" ]; then
+        kill "$_CPU_WATCHER_PID" 2>/dev/null || true
+    fi
 
     if [ "$SERVICES_STOPPED" = 1 ] && [ -f "$EXIT_SCRIPT" ]; then
         log "cleanup: restaurando Android via exit_phosh.sh"
@@ -587,23 +590,72 @@ done
 log "cpufreq governor: performance"
 
 # Libera a interface wlan0 do Android para uso pelo Debian (Phosh/Wi-Fi).
-log "liberando wlan0 do Android (supplicant)"
+log "liberando wlan0 do Android (supplicant + HALs de Wi-Fi)"
 stop wpa_supplicant 2>/dev/null || true
 stop vendor.wpa_supplicant 2>/dev/null || true
+for _wsvc in wificond vendor.wifi_hal_ext vendor.wifi_hal_legacy wlan_assistant; do
+    stop "$_wsvc" 2>/dev/null || true
+done
 pkill -f wpa_supplicant 2>/dev/null || true
 # Limpa sockets antigos do wpa_supplicant.
 rm -f /data/misc/wifi/sockets/* 2>/dev/null || true
 mkdir -p /data/misc/wifi/sockets 2>/dev/null || true
 
 # Acorda o driver Wi-Fi MediaTek Connsys/WMT no host Android.
-if [ -e /dev/wmtWifi ]; then
-    echo 1 > /dev/wmtWifi 2>/dev/null || true
-    log "wmtWifi: escrito 1 em /dev/wmtWifi"
-else
-    log "aviso: /dev/wmtWifi ausente"
-fi
+# Em SELinux Enforcing o domínio ksu pode ser bloqueado ao escrever no chrdev
+do_wmt_wifi_write() {
+    if [ ! -e /dev/wmtWifi ]; then
+        log "aviso: /dev/wmtWifi ausente"
+        return 1
+    fi
+    if echo 1 > /dev/wmtWifi 2>/tmp/wmt-wifi.err; then
+        log "wmtWifi: escrito 1 em /dev/wmtWifi"
+        return 0
+    fi
+    _werr="$(cat /tmp/wmt-wifi.err 2>/dev/null || true)"
+    log "aviso: escrita em /dev/wmtWifi falhou: $_werr"
+    _src_ctx="$(cat /proc/self/attr/current 2>/dev/null | tr -d '\000')"
+    _src_type="${_src_ctx#*:r:}"; _src_type="${_src_type%%:*}"
+    [ -n "$_src_type" ] || _src_type="ksu"
+    _tgt_type=""
+    _z="$(ls -Z /dev/wmtWifi 2>/dev/null || true)"
+    _tgt_ctx="$(printf '%s\n' "$_z" | awk '{print $1}')"
+    case "$_tgt_ctx" in
+        *:object_r:*) _tgt_type="${_tgt_ctx#*:object_r:}"; _tgt_type="${_tgt_type%%:*}" ;;
+    esac
+    if [ -z "$_tgt_type" ]; then
+        # Extrai o contexto alvo da ultima negacao AVC, se o kernel registrou.
+        _avc="$(dmesg 2>/dev/null | grep 'avc:.*denied' | grep -E 'chr_file|wmt|ksu' | tail -1 || true)"
+        _tgt_type="$(printf '%s\n' "$_avc" | sed -n 's/.*tcontext=u:object_r:\([^:]*\):s0.*/\1/p')"
+    fi
+    if [ -n "$_tgt_type" ] && command -v ksud >/dev/null 2>&1; then
+        for _rule in \
+            "allow $_src_type $_tgt_type:chr_file { open read write ioctl getattr }" \
+            "allow $_src_type $_tgt_type:chr_file { ioctl read write getattr open }" \
+            "allow $_src_type $_tgt_type:chr_file *"; do
+            ksud sepolicy patch "$_rule" >/tmp/ksud-wmt.log 2>&1 && \
+                log "SELinux: regra aplicada via ksud: $_rule" || true
+        done
+        if echo 1 > /dev/wmtWifi 2>/tmp/wmt-wifi.err; then
+            log "wmtWifi: escrito 1 apos regra SELinux (alvo=$_tgt_type)"
+            return 0
+        fi
+        log "aviso: ainda falhou escrever em /dev/wmtWifi: $(cat /tmp/wmt-wifi.err 2>/dev/null)"
+    else
+        log "aviso: sem tipo alvo/ksud para corrigir SELinux (alvo='${_tgt_type:-?}' src='$_src_type')"
+    fi
+    return 1
+}
+do_wmt_wifi_write || true
 rfkill unblock all 2>/dev/null || true
 ip link set wlan0 up 2>/dev/null || true
+# Mantem o WMT/Connsys vivo (nao para wmt_launcher/conninfra_loader).
+for _wproc in wmt_launcher conninfra_loader; do
+    if ! pidof "$_wproc" >/dev/null 2>&1 && [ -x "/vendor/bin/$_wproc" ]; then
+        /vendor/bin/$_wproc >/dev/null 2>&1 &
+        log "relancado processo Wi-Fi do host: $_wproc"
+    fi
+done
 {
     echo "=== ip addr show wlan0 ==="
     ip addr show wlan0 2>&1 || true
@@ -744,6 +796,8 @@ chmod 0700 /run/user/1000
 rm -f /run/seatd.sock /run/seatd.sock.lock
 # Remove sockets antigos persistidos na imagem (o /run da imagem fica no disco).
 rm -f /run/user/1000/wayland-* /run/user/1000/.wayland-* 2>/dev/null || true
+rm -f /run/user/1000/bus /run/user/1000/pipewire-* /run/user/1000/pulse/* 2>/dev/null || true
+pkill -u user dbus-daemon 2>/dev/null || true
 
 SEATD_BIN="$(command -v seatd 2>/dev/null || true)"
 if [ -z "$SEATD_BIN" ]; then
@@ -971,52 +1025,82 @@ if command -v ip >/dev/null 2>&1; then
     sleep 0.2
     ip link set "$WLAN_IF" up 2>/dev/null || true
 fi
-# Garante que o NetworkManager gerencie a interface Wi-Fi.
-mkdir -p /etc/NetworkManager/conf.d 2>/dev/null || true
+# Garante que o NetworkManager gerencie a interface Wi-Fi e controle o
+# wpa_supplicant sozinho (evita conflito de dois supplicants no mesmo wlan0).
+pkill -x wpa_supplicant 2>/dev/null || true
+sleep 0.3
+mkdir -p /etc/NetworkManager/conf.d /run/wpa_supplicant 2>/dev/null || true
 cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<NMCONF
 [main]
 plugins=keyfile
 [device]
 wifi.scan-rand-mac-address=no
+wifi.backend=wpa_supplicant
 match-device=interface-name:$WLAN_IF
 managed=1
-[wifi]
-backend=wpa_supplicant
 NMCONF
-# Inicia wpa_supplicant (-Dnl80211) antes do NetworkManager.
-if [ -x /usr/sbin/wpa_supplicant ]; then
-    /usr/sbin/wpa_supplicant -u -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
-    log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
-else
-    log_inner "aviso: wpa_supplicant ausente"
-fi
+# Remove conexoes anteriores para evitar perfis com interface errada.
+rm -f /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
 if [ -x /usr/sbin/NetworkManager ]; then
-    # NetworkManager gerencia o Wi-Fi sobre wlan0.
-    /usr/sbin/NetworkManager --no-daemon >/tmp/run-out/nm.log 2>&1 &
-    log_inner "NetworkManager iniciado (pid $!)"
-    ( sleep 1; nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true; nmcli radio wifi on 2>/dev/null || true; nmcli device wifi rescan 2>/dev/null || true ) &
+    /usr/sbin/NetworkManager --no-daemon --log-level=INFO >/tmp/run-out/nm.log 2>&1 &
+    log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
+    (
+        sleep 2
+        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+        nmcli radio wifi on 2>/dev/null || true
+        nmcli device connect "$WLAN_IF" 2>/dev/null || true
+        nmcli device wifi rescan 2>/dev/null || true
+    ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
         sleep 12
         {
             echo "===== wifi diag ($(date)) ====="
             echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>/dev/null
+            echo "--- rfkill ---"; rfkill list 2>&1
             echo "--- nmcli device status ---"; nmcli device status 2>&1
+            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1
             echo "--- nmcli device wifi list ---"; nmcli device wifi list 2>&1
             echo "--- nmcli connection ---"; nmcli connection show 2>&1
             echo "--- nmcli general ---"; nmcli general status 2>&1
             echo "--- wpa status ---"; wpa_cli -i "$WLAN_IF" status 2>&1 || true
+            echo "--- nm.log tail ---"; tail -n 80 /tmp/run-out/nm.log 2>&1
         } > /tmp/run-out/wifi-diag.txt 2>&1
     ) &
 else
-    log_inner "aviso: NetworkManager ausente; Wi-Fi pode nao aparecer no Phosh"
+    log_inner "aviso: NetworkManager ausente; iniciando wpa_supplicant direto"
+    if [ -x /usr/sbin/wpa_supplicant ]; then
+        /usr/sbin/wpa_supplicant -u -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
+        log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
+    fi
 fi
-# Audio (PipeWire) dentro do chroot, para o Phosh ter som.
+# Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
     chown -R root:audio /dev/snd 2>/dev/null || true
     chmod -R 0666 /dev/snd/* 2>/dev/null || true
+else
+    log_inner "aviso: /dev/snd ausente"
 fi
+# Sessao D-Bus persistente do usuario (PipeWire/WirePlumber/Phosh usam a mesma).
+BUS_PATH=/run/user/1000/bus
+rm -f "$BUS_PATH" /run/user/1000/dbus-session.txt 2>/dev/null || true
+if command -v dbus-daemon >/dev/null 2>&1; then
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; dbus-daemon --session --address=unix:path=/run/user/1000/bus --fork --print-address=1 --print-pid=1 > /run/user/1000/dbus-session.txt 2>&1' || true
+    sleep 0.5
+    [ -S "$BUS_PATH" ] && log_inner "dbus de sessao do user pronto (pid $(sed -n '2p' /run/user/1000/dbus-session.txt 2>/dev/null))" || log_inner "aviso: dbus de sessao nao criou $BUS_PATH"
+fi
+_user_run() {
+    su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus USER=user LOGNAME=user; $1" 2>/dev/null
+}
+# Detecta o cartao ALSA real (MT6366/mt6789).
+_ACARD="$(awk '/^[[:space:]]*[0-9]+[[:space:]]+\[/{print $1; exit}' /proc/asound/cards 2>/dev/null || true)"
+if [ -z "$_ACARD" ]; then
+    _ACARD="$(aplay -l 2>/dev/null | sed -n 's/^card \([0-9]*\):.*/\1/p' | head -1)"
+fi
+[ -n "$_ACARD" ] || _ACARD=0
+log_inner "audio: /dev/snd=$(ls /dev/snd 2>/dev/null | tr '\n' ' ') card=$_ACARD"
+log_inner "audio: aplay=$(aplay -l 2>&1 | tr '\n' ' ')"
 # UCM antes do pipewire.
 if command -v alsaucm >/dev/null 2>&1; then
     alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
@@ -1029,11 +1113,22 @@ if command -v alsactl >/dev/null 2>&1 && [ -f /data/local/linux/alsa_state.txt ]
 else
     log_inner "aviso: alsactl/alsa_state.txt indisponivel; mixer segue padrao"
 fi
+# Unmute/volume dos controles do speaker (tenta apenas controles existentes).
+if command -v amixer >/dev/null 2>&1; then
+    amixer -c "$_ACARD" scontrols 2>/dev/null | sed -n "s/^Simple mixer control '\(.*\)',[0-9]*$/\1/p" | while IFS= read -r _ctl; do
+        case "$_ctl" in
+            *Speaker*|*Headphone*|*Headset*|*Master*|*PCM*|*DAC*|*Amp*|*ADDA*|*LOUT*|*HPL*|*HPR*|*Playback*)
+                amixer -c "$_ACARD" sset "$_ctl" 100% unmute >/dev/null 2>&1 || \
+                    amixer -c "$_ACARD" sset "$_ctl" on >/dev/null 2>&1 || true
+                ;;
+        esac
+    done
+fi
 if command -v pipewire >/dev/null 2>&1; then
     # Garante o grupo audio e membership do user.
     getent group audio >/dev/null 2>&1 || groupadd --system audio 2>/dev/null || true
     usermod -aG audio user 2>/dev/null || true
-    mkdir -p /run/user/1000/pipewire 2>/dev/null || true
+    mkdir -p /run/user/1000/pipewire /run/user/1000/pulse 2>/dev/null || true
     chown -R 1000:1000 /run/user/1000 2>/dev/null || true
     chmod 0700 /run/user/1000 2>/dev/null || true
     # Encerra instancias anteriores.
@@ -1041,16 +1136,26 @@ if command -v pipewire >/dev/null 2>&1; then
     pkill -u user wireplumber 2>/dev/null || true
     pkill -u user pipewire-pulse 2>/dev/null || true
     sleep 0.3
-    # Inicia o PipeWire e o gerenciador de sessao.
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup pipewire >/tmp/run-out/pipewire.log 2>&1 &' || true
+    # Inicia o PipeWire e o gerenciador de sessao com a sessao D-Bus do user.
+    _user_run 'nohup pipewire >/tmp/run-out/pipewire.log 2>&1 &'
     sleep 1
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup wireplumber >/tmp/run-out/wireplumber.log 2>&1 &' || true
+    _user_run 'nohup wireplumber >/tmp/run-out/wireplumber.log 2>&1 &'
     sleep 1
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; nohup pipewire-pulse >/tmp/run-out/pipewire-pulse.log 2>&1 &' || true
-    sleep 1
-    log_inner "audio: pipewire=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pgrep -x pipewire >/dev/null && echo running || echo stopped' 2>/dev/null) wireplumber=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pgrep -x wireplumber >/dev/null && echo running || echo stopped' 2>/dev/null)"
-    log_inner "audio: aplay=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; aplay -l 2>/dev/null | tr "\n" " "' 2>/dev/null)"
-    log_inner "audio: pactl=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pactl list sinks short 2>/dev/null' 2>/dev/null)"
+    _user_run 'nohup pipewire-pulse >/tmp/run-out/pipewire-pulse.log 2>&1 &'
+    sleep 2
+    log_inner "audio: pipewire=$(_user_run "pgrep -x pipewire >/dev/null && echo running || echo stopped") wireplumber=$(_user_run "pgrep -x wireplumber >/dev/null && echo running || echo stopped") pulse=$(_user_run "pgrep -x pipewire-pulse >/dev/null && echo running || echo stopped")"
+    if command -v pactl >/dev/null 2>&1; then
+        _sinks="$(_user_run 'pactl list short sinks' | awk '{print $2}')"
+        if [ -z "$_sinks" ]; then
+            _user_run "pactl load-module module-alsa-sink device=hw:${_ACARD},0 sink_name=speaker" >/dev/null 2>&1 || true
+            sleep 1
+        fi
+        _first_sink="$(_user_run 'pactl list short sinks' | awk 'NR==1{print $2}')"
+        [ -n "$_first_sink" ] && _user_run "pactl set-default-sink $_first_sink" >/dev/null 2>&1 || true
+        log_inner "audio: pactl=$(_user_run 'pactl list short sinks' | tr '\n' ' ')"
+    else
+        log_inner "aviso: pactl ausente"
+    fi
 else
     log_inner "aviso: pipewire ausente; audio pode nao funcionar no Phosh"
 fi
@@ -1079,8 +1184,12 @@ if command -v setterm >/dev/null 2>&1; then
     setterm -blank 0 -powersave off >/dev/tty0 2>/dev/null || setterm -blank 0 -powersave off 2>/dev/null || true
 fi
 
-# phoc.ini: 720x1560@60 scale 1.5 (mesma proporcao 19.5:9; fallback 1080x2340@60 scale 1.75).
+# phoc.ini: usa o modo real aceito pelo driver DRM (DSI-1).
+# O painel do A17 so anuncia 1080x2340@90 e @60: usamos @60 com scale=2.25
+# para reduzir a area logica renderizada por Cairo/GTK (720x1560 nao existe no DRM).
 mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
+_DSI_MODES="$(cat /sys/class/drm/card0-DSI-1/modes 2>/dev/null || true)"
+log_inner "modes DSI-1 no kernel: $(printf '%s' "$_DSI_MODES" | tr '\n' ' ')"
 set_phoc_mode() {
     _pmode="$1"; _pscale="$2"
     cat > /home/user/.config/phoc.ini <<PHOCMODE
@@ -1097,7 +1206,13 @@ PHOCMODE
     chown -R 1000:1000 /home/user/.config/phoc.ini /home/user/phoc.ini /home/user/.config/phoc 2>/dev/null || true
     log_inner "phoc.ini: mode=$_pmode scale=$_pscale"
 }
-set_phoc_mode "720x1560@60Hz" "1.5"
+if printf '%s\n' "$_DSI_MODES" | grep -qx '720x1560'; then
+    log_inner "720x1560 aceito pelo driver DRM; usando scale=1.5"
+    set_phoc_mode "720x1560@60Hz" "1.5"
+else
+    log_inner "720x1560 nao existe no DRM; usando 1080x2340@60Hz scale=2.25"
+    set_phoc_mode "1080x2340@60Hz" "2.25"
+fi
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 56px; min-height: 32px; }
@@ -1124,7 +1239,7 @@ _prepare_user_settings() {
                 gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing
                 gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothing
                 gsettings set org.gnome.desktop.lockdown disable-lock-screen true
-                gsettings set org.gnome.desktop.interface enable-animations true
+                gsettings set org.gnome.desktop.interface enable-animations false
             "
         ' > /var/log/phosh-user-settings.log 2>&1 || true
         sleep 1
@@ -1151,42 +1266,30 @@ run_session() {
         done
     ) &
     _syncpid=$!
-    # Watcher de CPU + fallback de resolucao: aguarda o phoc subir.
+    # Watcher de resolucao/escala via wlr-randr (CPU/afinidade fica no host).
     (
-        _phoc=""
-        for _w in $(seq 1 150); do
-            _phoc="$(pidof phoc 2>/dev/null | tr ' ' '\n' | head -1)"
-            [ -n "$_phoc" ] && break
-            sleep 0.2
-        done
-        if [ -n "$_phoc" ]; then
-            for _c in 6 7; do
-                [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
-            done
-            for _p in $(pidof phoc 2>/dev/null); do
-                taskset -pc 6,7 "$_p" >/dev/null 2>&1 || true
-                renice -n -15 -p "$_p" >/dev/null 2>&1 || true
-            done
-            log_inner "phoc pid=$(pidof phoc 2>/dev/null) cpu=6,7 renice=-15 governor_cpu6_7=performance"
-        else
-            log_inner "aviso: phoc nao apareceu para ajuste de CPU"
-        fi
         for _w in $(seq 1 100); do
             ls /run/user/1000/wayland-* >/dev/null 2>&1 && break
             sleep 0.2
         done
         _wl="$(ls /run/user/1000/wayland-* 2>/dev/null | head -1)"
         if [ -n "$_wl" ] && command -v wlr-randr >/dev/null 2>&1; then
-            _wout="$(su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 2>&1" || true)"
+            _wout="$(su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 2>&1" || true)"
             log_inner "wlr-randr DSI-1: $_wout"
             case "$_wout" in
-                *720x1560*) log_inner "modo 720x1560 ativo" ;;
+                *1080x2340*) log_inner "modo 1080x2340 ativo" ;;
                 *)
-                    log_inner "aviso: 720x1560 nao ficou ativo; aplicando fallback 1080x2340@60 scale=1.75"
-                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.75" >/tmp/run-out/wlr-fallback.log 2>&1 || true
+                    log_inner "aplicando fallback wlr-randr 1080x2340@60 scale=1.75"
+                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.75" >/tmp/run-out/wlr-fallback.log 2>&1 || true
                     set_phoc_mode "1080x2340@60Hz" "1.75"
                     ;;
             esac
+        fi
+        # Se o scale=2.25 nao for aceito, confirma o scale real e registra.
+        if [ -n "$_wl" ] && command -v wlr-randr >/dev/null 2>&1; then
+            sleep 1
+            _wout2="$(su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 2>&1" || true)"
+            log_inner "wlr-randr DSI-1 final: $_wout2"
         fi
     ) &
     su -s /bin/bash user -c '
@@ -1195,6 +1298,7 @@ run_session() {
         export USER=user
         export LOGNAME=user
         export XDG_RUNTIME_DIR=/run/user/1000
+        export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
         export XDG_SESSION_TYPE=wayland
         export XDG_CURRENT_DESKTOP=Phosh:GNOME
         export LIBSEAT_BACKEND=seatd
@@ -1216,6 +1320,13 @@ run_session() {
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
         export GSK_RENDERER=cairo
+        if [ -S /run/user/1000/bus ]; then
+            if command -v nice >/dev/null 2>&1; then
+                exec nice -n -10 phosh-session
+            else
+                exec phosh-session
+            fi
+        fi
         if command -v nice >/dev/null 2>&1; then
             exec nice -n -10 dbus-run-session -- phosh-session
         else
@@ -1400,8 +1511,8 @@ _start_watchdog
 # Tenta pixman primeiro (mais estavel/rapido neste hardware); cai para gles2 se falhar.
 run_session pixman
 SESSION_RC=$?
-if [ "$SESSION_RC" -ne 0 ] && grep -q "720x1560" /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "pixman falhou com 720x1560; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
+    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
     set_phoc_mode "1080x2340@60Hz" "1.75"
     run_session pixman
     SESSION_RC=$?
@@ -1458,9 +1569,78 @@ chmod 0755 "$MNT/tmp/phosh-inner.sh"
 # Compatibilidade: unshare varia muito no Android (toybox/busybox/util-linux).
 # Tentamos modos em ordem de preferencia; /proc ja esta bind-mounted no chroot.
 # Watcher do botao power no lado Android (getevent disponivel aqui).
+# Usa o backlight real (/sys/class/backlight/panel) sem desligar o CRTC DRM
+# e bloqueia o touchscreen enquanto a tela esta apagada.
+_power_log() { printf '[%s] [power] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*" >> "$RUN_DIR/wlr-power.log" 2>/dev/null || true; }
+_power_brightness_files() {
+    for _b in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+        [ -e "$_b" ] && [ -w "$_b" ] 2>/dev/null && printf '%s\n' "$_b"
+    done
+    return 0
+}
+_power_touch_events() {
+    for _ev in /dev/input/event*; do
+        [ -c "$_ev" ] || continue
+        _evname="${_ev##*/}"
+        _cap="/sys/class/input/$_evname/device/capabilities/abs"
+        [ -r "$_cap" ] || continue
+        set -- $(cat "$_cap" 2>/dev/null)
+        _wi=$(( 53 / 64 )); _bi=$(( 53 % 64 ))
+        [ $# -gt "$_wi" ] || continue
+        eval "_wv=\${$((_wi + 1))}"
+        _val=$(( 16#$_wv )) 2>/dev/null || continue
+        if [ $(( (_val >> _bi) & 1 )) -eq 1 ]; then
+            printf '%s\n' "$_ev"
+        fi
+    done
+    return 0
+}
+_power_toggle() {
+    _plock="$RUN_DIR/power.lock"
+    _pwait=0
+    while ! mkdir "$_plock" 2>/dev/null; do
+        _pwait=$((_pwait + 1)); [ "$_pwait" -gt 30 ] && break
+        sleep 0.1
+    done
+    _pstate="$RUN_DIR/power.state"
+    [ -f "$_pstate" ] || echo on > "$_pstate"
+    _cur="$(cat "$_pstate" 2>/dev/null)"
+    if [ "$_cur" = "on" ]; then
+        echo off > "$_pstate"
+        : > "$RUN_DIR/power-brightness"
+        for _bf in $(_power_brightness_files); do
+            _bv="$(cat "$_bf" 2>/dev/null || echo 180)"
+            printf '%s %s\n' "$_bv" "$_bf" >> "$RUN_DIR/power-brightness"
+            echo 0 > "$_bf" 2>/dev/null || true
+        done
+        : > "$RUN_DIR/power-touchmodes"
+        for _ts in $(_power_touch_events); do
+            _tm="$(stat -c '%a' "$_ts" 2>/dev/null || echo 660)"
+            printf '%s %s\n' "$_tm" "$_ts" >> "$RUN_DIR/power-touchmodes"
+            chmod 000 "$_ts" 2>/dev/null || true
+        done
+        _power_log "tela apagada (backlight=0, touch bloqueado)"
+    else
+        echo on > "$_pstate"
+        while read -r _tm _ts; do
+            [ -n "${_ts:-}" ] || continue
+            chmod "$_tm" "$_ts" 2>/dev/null || true
+        done < "$RUN_DIR/power-touchmodes" 2>/dev/null || true
+        while read -r _bv _bf; do
+            [ -n "${_bf:-}" ] || continue
+            echo "$_bv" > "$_bf" 2>/dev/null || true
+        done < "$RUN_DIR/power-brightness" 2>/dev/null || true
+        rm -f "$RUN_DIR/power-touchmodes" "$RUN_DIR/power-brightness" 2>/dev/null || true
+        _power_log "tela ligada (brilho e touch restaurados)"
+    fi
+    echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
+    echo off > /sys/power/autosleep 2>/dev/null || true
+    rmdir "$_plock" 2>/dev/null || true
+}
 (
-    _state=/tmp/phosh-output.state
-    echo on > "$_state" 2>/dev/null || true
+    echo on > "$RUN_DIR/power.state" 2>/dev/null || true
+    rm -f "$RUN_DIR/power-brightness" "$RUN_DIR/power-touchmodes" 2>/dev/null || true
+    _pdevs=0
     for _dev in /dev/input/event*; do
         [ -c "$_dev" ] || continue
         _evname="${_dev##*/}"
@@ -1472,6 +1652,8 @@ chmod 0755 "$MNT/tmp/phosh-inner.sh"
         eval "_wv=\${$((_wi + 1))}"
         _val=$(( 16#$_wv )) 2>/dev/null || continue
         [ $(( (_val >> _bi) & 1 )) -eq 1 ] || continue
+        _pdevs=$((_pdevs + 1))
+        _power_log "monitorando KEY_POWER em $_dev"
         (
             while :; do
                 getevent "$_dev" 2>/dev/null | while IFS= read -r _et _ec _ev; do
@@ -1482,33 +1664,72 @@ chmod 0755 "$MNT/tmp/phosh-inner.sh"
                     [ "$_code" -eq 116 ] || continue
                     _value=$((0x$_ev)) 2>/dev/null || continue
                     [ "$_value" -eq 1 ] || continue
-                    _lock=/tmp/phosh-power.lock
-                    while ! mkdir "$_lock" 2>/dev/null; do sleep 0.1; done
-                    _cur=$(cat "$_state" 2>/dev/null)
-                    if [ "$_cur" = "on" ]; then
-                        echo off > "$_state"
-                        for _bf in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
-                            [ -w "$_bf" ] 2>/dev/null && cat "$_bf" > /tmp/phosh-saved-brightness 2>/dev/null
-                            echo 0 > "$_bf" 2>/dev/null || true
-                        done
-                    else
-                        echo on > "$_state"
-                        _saved=$(cat /tmp/phosh-saved-brightness 2>/dev/null)
-                        [ -n "$_saved" ] || _saved=128
-                        for _bf in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
-                            [ -w "$_bf" ] 2>/dev/null && echo "$_saved" > "$_bf" 2>/dev/null || true
-                        done
-                    fi
-                    rmdir "$_lock" 2>/dev/null || true
+                    _power_toggle
                 done
                 sleep 1
             done
         ) &
     done
+    _power_log "watcher de power ativo em $_pdevs dispositivo(s)"
     wait
 ) &
 _OUTER_POWER_PID=$!
 log "watcher de power (Android) iniciado (pid $_OUTER_POWER_PID)"
+
+# Watcher de afinidade/prioridade no HOST (funciona mesmo com PID namespace).
+_cpu_log() { printf '[%s] [cpu] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*" >> "$RUN_DIR/cpu-affinity.log" 2>/dev/null || true; }
+_cpu_apply() {
+    _pid="$1"; _mask="$2"; _nice="$3"; _tag="$4"
+    _ok=0
+    if command -v taskset >/dev/null 2>&1 && taskset -pc "$_mask" "$_pid" >/dev/null 2>&1; then
+        _ok=1
+    else
+        for _tb in /usr/bin/taskset /bin/taskset; do
+            if [ -x "$MNT$_tb" ] && chroot "$MNT" "$_tb" -pc "$_mask" "$_pid" >/dev/null 2>&1; then
+                _ok=1; break
+            fi
+        done
+    fi
+    [ "$_ok" = 1 ] || return 1
+    if [ -n "$_nice" ]; then
+        renice -n "$_nice" -p "$_pid" >/dev/null 2>&1 || \
+            chroot "$MNT" /usr/bin/renice -n "$_nice" -p "$_pid" >/dev/null 2>&1 || true
+    fi
+    _cpu_log "$_tag pid=$_pid mask=$_mask nice=${_nice:-0}"
+    printf '%s %s\n' "$_pid" "$_tag" >> "$RUN_DIR/.cpu-seen" 2>/dev/null || true
+    return 0
+}
+rm -f "$RUN_DIR/.cpu-seen" 2>/dev/null || true
+: > "$RUN_DIR/cpu-affinity.log" 2>/dev/null || true
+(
+    for _c in 6 7; do
+        [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && \
+            echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
+    done
+    while :; do
+        for _commf in /proc/[0-9]*/comm; do
+            [ -r "$_commf" ] || continue
+            _pid="${_commf#/proc/}"; _pid="${_pid%/comm}"
+            _comm="$(cat "$_commf" 2>/dev/null || true)"
+            case "$_comm" in
+                phoc) _mask="6,7"; _nice="-15" ;;
+                phosh-session|phosh|squeekboard) _mask="4-7"; _nice="-5" ;;
+                *) continue ;;
+            esac
+            if grep -Fqx "$_pid $_comm" "$RUN_DIR/.cpu-seen" 2>/dev/null; then
+                continue
+            fi
+            if _cpu_apply "$_pid" "$_mask" "$_nice" "$_comm"; then
+                :
+            else
+                printf '%s %s\n' "$_pid" "$_comm" >> "$RUN_DIR/.cpu-failed" 2>/dev/null || true
+            fi
+        done
+        sleep 0.5
+    done
+) &
+_CPU_WATCHER_PID=$!
+log "watcher de CPU (phoc->cpu6,7; phosh->cpu4-7) iniciado (pid $_CPU_WATCHER_PID)"
 
 SESSION_RC=1
 UNSHARE_BIN=""
@@ -1620,6 +1841,14 @@ _upload_via_chroot "session-end"
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 if [ -n "${_OUTER_POWER_PID:-}" ]; then kill "$_OUTER_POWER_PID" 2>/dev/null || true; wait "$_OUTER_POWER_PID" 2>/dev/null || true; fi
+if [ -n "${_CPU_WATCHER_PID:-}" ]; then kill "$_CPU_WATCHER_PID" 2>/dev/null || true; wait "$_CPU_WATCHER_PID" 2>/dev/null || true; fi
+for _p in /proc/[0-9]*; do
+    [ -d "$_p" ] || continue
+    _cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null || true)"
+    case "$_cmd" in
+        *getevent*|*enter_phosh.sh*power*|*power-watch*) kill "${_p#/proc/}" 2>/dev/null || true ;;
+    esac
+done
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"
 if /system/bin/sh "$EXIT_SCRIPT" natural; then
     SERVICES_STOPPED=0

@@ -503,7 +503,7 @@ private fun PhoshApp() {
                             LogReporter.start(context)
                             scope.launch {
                                 val (ok, msg) = withContext(Dispatchers.IO) {
-                                    val result = RootManager.launchDualBoot()
+                                    val result = RootManager.launchDualBoot(context)
                                     // give it a moment then capture log tail for UI
                                     Thread.sleep(1200)
                                     result
