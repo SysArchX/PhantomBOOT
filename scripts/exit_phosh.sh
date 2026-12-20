@@ -136,6 +136,37 @@ kill_chroot_processes() {
     return 0
 }
 
+# Mata qualquer processo (Android ou chroot) que ainda tenha /dev/dri/card0
+# ou /dev/input/event* aberto, para liberar o DRM/input antes do unmount.
+kill_fd_holders() {
+    _hold=""
+    for _p in /proc/[0-9]*; do
+        [ -d "$_p/fd" ] || continue
+        _pid="${_p#/proc/}"
+        [ "$_pid" = "$$" ] && continue
+        _hit=0
+        for _fd in "$_p"/fd/*; do
+            [ -e "$_fd" ] || continue
+            _tgt="$(readlink "$_fd" 2>/dev/null || true)"
+            case "$_tgt" in
+                /dev/dri/card0|/dev/input/event*) _hit=1; break ;;
+            esac
+        done
+        [ "$_hit" = "1" ] && _hold="$_hold $_pid"
+    done
+    if [ -z "$_hold" ]; then
+        log "nenhum descritor aberto em /dev/dri/card0 ou /dev/input/event*"
+        return 0
+    fi
+    log "fechando descritores DRM/input dos pids:$_hold"
+    for _pid in $_hold; do kill -TERM "$_pid" 2>/dev/null || true; done
+    sleep 1
+    for _pid in $_hold; do
+        [ -d "/proc/$_pid" ] && kill -KILL "$_pid" 2>/dev/null || true
+    done
+    return 0
+}
+
 unmount_with_retry() {
     _mp="$1"
     is_mounted "$_mp" || return 0
@@ -214,6 +245,15 @@ for _p in /proc/[0-9]*; do
     esac
 done
 kill_chroot_processes
+# Garante encerramento dos processos principais da sessao (SIGKILL se preciso).
+for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse; do
+    pkill -TERM -x "$_name" 2>/dev/null || true
+done
+sleep 1
+for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse; do
+    pkill -KILL -x "$_name" 2>/dev/null || true
+done
+kill_fd_holders
 
 # ---------------------------------------------------------------------------
 # 2) Desmonta bind-mounts e rootfs em ordem reversa da montagem
@@ -279,31 +319,29 @@ if [ -s "$RUN_DIR/input_modes" ]; then
     rm -f "$RUN_DIR/input_modes" 2>/dev/null || true
 fi
 
-# HWC primeiro, depois SurfaceFlinger e por ultimo zygote.
+# Ordem estrita: HWC/composer -> 2s -> surfaceflinger -> 2s -> ctl.restart zygote.
 if [ -s "$RUN_DIR/stopped_hwc" ]; then
     while IFS= read -r _svc; do
         [ -n "$_svc" ] || continue
         start_and_wait "$_svc" || true
     done < "$RUN_DIR/stopped_hwc"
 fi
-
-if [ -f "$RUN_DIR/needs_surfaceflinger" ]; then
-    start_and_wait surfaceflinger || true
-elif [ ! -f "$RUN_DIR/needs_zygote" ] \
-     && [ ! -f "$RUN_DIR/needs_zygote_secondary" ] \
-     && [ "$(getprop init.svc.surfaceflinger 2>/dev/null || true)" != "running" ]; then
-    # Sem estado salvo (ex.: exit manual): garante o basico do Android.
+sleep 2
+if [ -f "$RUN_DIR/needs_surfaceflinger" ] || [ "$(getprop init.svc.surfaceflinger 2>/dev/null || true)" != "running" ]; then
     start_and_wait surfaceflinger || true
 fi
-
+sleep 2
 if [ -f "$RUN_DIR/needs_zygote_secondary" ]; then
     start_and_wait zygote_secondary || true
 fi
-
-if [ -f "$RUN_DIR/needs_zygote" ]; then
-    start_and_wait zygote || true
-elif [ "$(getprop init.svc.zygote 2>/dev/null || true)" != "running" ] \
-     && [ ! -f "$RUN_DIR/needs_surfaceflinger" ]; then
+log "reiniciando zygote via ctl.restart para arvore limpa do framework"
+setprop ctl.restart zygote 2>/dev/null || true
+if [ -f "$RUN_DIR/needs_zygote_secondary" ]; then
+    setprop ctl.restart zygote_secondary 2>/dev/null || true
+fi
+sleep 2
+if [ "$(getprop init.svc.zygote 2>/dev/null || true)" != "running" ]; then
+    log "zygote nao voltou apos ctl.restart; tentando start_and_wait"
     start_and_wait zygote || true
 fi
 
