@@ -226,7 +226,7 @@ mount --bind /sys "$MNT/sys" 2>/dev/null || mount -o bind /sys "$MNT/sys" \
     || die "falha no bind de /sys"
 MOUNTED_SYS=1
 
-# Firmware do Android (Wi-Fi/Bluetooth) disponivel no chroot.
+# Firmware do Android (Wi-Fi/Bluetooth/audio) disponivel no chroot.
 if [ -d /vendor/firmware ]; then
     mkdir -p "$MNT/vendor/firmware" 2>/dev/null || true
     mount --bind /vendor/firmware "$MNT/vendor/firmware" 2>/dev/null || mount -o bind /vendor/firmware "$MNT/vendor/firmware" 2>/dev/null || true
@@ -235,6 +235,13 @@ if [ -d /vendor/etc ]; then
     mkdir -p "$MNT/vendor/etc" 2>/dev/null || true
     mount --bind /vendor/etc "$MNT/vendor/etc" 2>/dev/null || mount -o bind /vendor/etc "$MNT/vendor/etc" 2>/dev/null || true
 fi
+# Firmware adicional (MediaTek costuma em /lib/firmware ou /system/vendor/firmware).
+for _fw in /lib/firmware /system/vendor/firmware /system/lib/firmware; do
+    [ -d "$_fw" ] || continue
+    _rel="${_fw#/}"
+    mkdir -p "$MNT/$_rel" 2>/dev/null || true
+    mount --bind "$_fw" "$MNT/$_rel" 2>/dev/null || mount -o bind "$_fw" "$MNT/$_rel" 2>/dev/null || true
+done
 
 # /dev/shm dedicado para buffers wl_shm do Wayland (evita travamento apos ~5 min).
 mkdir -p "$MNT/dev/shm" 2>/dev/null || true
@@ -906,10 +913,20 @@ fi
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
 mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
-# Detecta a interface Wi-Fi (wlan0 ou outro nome).
-WLAN_IF="$(ls /sys/class/net 2>/dev/null | grep -E '^(wlan|wl)' | head -1)"
+# Detecta a interface Wi-Fi (wlan0 ou outro nome), com retry.
+for _i in $(seq 1 10); do
+    WLAN_IF="$(ls /sys/class/net 2>/dev/null | grep -E '^(wlan|wl)' | head -1)"
+    [ -n "$WLAN_IF" ] && break
+    sleep 0.5
+done
 [ -n "$WLAN_IF" ] || WLAN_IF="wlan0"
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
+# Tenta subir a interface mesmo se o nome veio do fallback.
+if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
+    _alt="$(ls /sys/class/net 2>/dev/null | grep -iE 'wlan|wlp|wl' | head -1)"
+    [ -n "$_alt" ] && WLAN_IF="$_alt"
+    log_inner "interface Wi-Fi ajustada para: $WLAN_IF"
+fi
 # Desbloqueia rfkill (se existir) e garante a interface ativa.
 if command -v rfkill >/dev/null 2>&1; then
     rfkill unblock wifi 2>/dev/null || true
@@ -931,8 +948,8 @@ match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
 if [ -x /usr/sbin/wpa_supplicant ]; then
-    /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
-    log_inner "wpa_supplicant iniciado (pid $!)"
+    /usr/sbin/wpa_supplicant -u -s -Dnl80211,wext -O /run/wpa_supplicant >/var/log/wpa.log 2>&1 &
+    log_inner "wpa_supplicant iniciado (pid $!) (driver nl80211,wext)"
 else
     log_inner "aviso: wpa_supplicant ausente; Wi-Fi pode nao aparecer no Phosh"
 fi
@@ -962,7 +979,13 @@ if command -v pulseaudio >/dev/null 2>&1; then
     sleep 0.5
     log_inner "pulseaudio: $(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null)"
     # Tenta expor o alto-falante ALSA real (em vez de auto_null).
-    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _c=$(aplay -l 2>/dev/null | sed -n "s/^card \([0-9]*\).*/\1/p" | head -1); [ -n "$_c" ] && pactl load-module module-alsa-sink device=hw:$_c,0 2>/dev/null || true; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; _c=$(aplay -l 2>/dev/null | sed -n "s/^card \([0-9]*\).*/\1/p" | head -1); if [ -n "$_c" ]; then pactl load-module module-alsa-sink device=hw:$_c,0 2>/dev/null || true; fi; _s=$(pactl list sinks short 2>/dev/null | tail -1 | cut -f2); [ -n "$_s" ] && pactl set-default-sink "$_s"' 2>/dev/null || true
+    log_inner "audio: aplay=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; aplay -l 2>/dev/null | tr "\n" " "' 2>/dev/null)"
+    # Tenta UCM (Use Case Manager) se disponivel.
+    if command -v alsaucm >/dev/null 2>&1; then
+        su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; alsaucm -c mt6789-mt6366 set _verb HiFi 2>/dev/null || true' 2>/dev/null || true
+    fi
+    log_inner "audio: pulse=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pulseaudio --check && echo running || echo stopped' 2>/dev/null) sinks=$(su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000; pactl list sinks short 2>/dev/null' 2>/dev/null)"
 else
     log_inner "aviso: pulseaudio ausente; audio pode nao funcionar no Phosh"
 fi
@@ -1153,10 +1176,40 @@ _start_watchdog() {
         _cur=$(cat "$_state" 2>/dev/null)
         if [ "$_cur" = "on" ]; then
             echo off > "$_state"
-            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1 || { sleep 0.5; su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off' >/tmp/wlr-power.log 2>&1; }
+            _wlr='export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --off'
+            su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1 || { sleep 0.3; su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1; }
+            # Garante que o kernel nao suspenda (wakelock).
+            echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
+            echo off > /sys/power/autosleep 2>/dev/null || true
         else
             echo on > "$_state"
-            su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' >/tmp/wlr-power.log 2>&1 || { sleep 0.5; su -s /bin/sh user -c 'export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' >/tmp/wlr-power.log 2>&1; }
+            # Tenta varias formas de reativar a saida (wlr-randr costuma falhar ao reativar com modo fixo).
+            _ok=0
+            for _cmd in \
+                'wlr-randr --output DSI-1 --on' \
+                'wlr-randr --output DSI-1 --on --mode 1080x2340@60Hz' \
+                'wlr-randr --output DSI-1 --on --mode 1080x2340' \
+                'wlr-randr --output DSI-1 --on --mode preferred'; do
+                _wlr="export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S \"\$s\" ] && export WAYLAND_DISPLAY=\"\${s##*/}\"; done; $_cmd"
+                if su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1; then
+                    _ok=1
+                    break
+                fi
+                sleep 0.3
+            done
+            if [ "$_ok" != "1" ]; then
+                # Fallback: força backlight ligado (se existir) e tenta novamente.
+                for _bl in /sys/class/backlight/*; do
+                    [ -w "$_bl/brightness" ] 2>/dev/null || continue
+                    _max=$(cat "$_bl/max_brightness" 2>/dev/null || echo 255)
+                    echo "$_max" > "$_bl/brightness" 2>/dev/null || true
+                done
+                sleep 0.5
+                _wlr='export XDG_RUNTIME_DIR=/run/user/1000; for s in /run/user/1000/wayland-*; do [ -S "$s" ] && export WAYLAND_DISPLAY="${s##*/}"; done; wlr-randr --output DSI-1 --on'
+                su -s /bin/sh user -c "$_wlr" >/tmp/wlr-power.log 2>&1 || true
+            fi
+            echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
+            echo off > /sys/power/autosleep 2>/dev/null || true
         fi
         rmdir "$_lock" 2>/dev/null || true
     }
@@ -1203,9 +1256,14 @@ _POWER_WATCHER_PID=$!
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta pixman primeiro (software, mais estavel; evita chuviscos do gles2 neste hardware).
-run_session pixman
+# Tenta gles2 primeiro (GPU, mais rapido, menos delay); cai para pixman se falhar.
+run_session gles2
 SESSION_RC=$?
+if [ "$SESSION_RC" -ne 0 ]; then
+    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman (software)"
+    run_session pixman
+    SESSION_RC=$?
+fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 kill "$_POWER_WATCHER_PID" 2>/dev/null || true
