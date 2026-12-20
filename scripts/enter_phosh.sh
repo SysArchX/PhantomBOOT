@@ -1384,12 +1384,18 @@ run_session() {
         _de="${PHOSH_SELECTED_DE:-phosh}"
         case "$_de" in
             sxmo)
-                if command -v sxmo_winit.sh >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
+                if command -v sxmo_winit.sh >/dev/null 2>&1 && command -v sxmobar >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
+                elif command -v sxmo_winit.sh >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
                 elif command -v sway >/dev/null 2>&1; then _cmd="sway --config /etc/sway/config 2>/dev/null || sway"
                 else _cmd="phosh-session"; fi
                 ;;
             plasma)
                 export KWIN_DRM_DEVICES=/dev/dri/card0
+                # Evita tela preta em GPUs Mali/MediaTek: KWin nao usa
+                # modificadores DMA-BUF (sem render node utilizavel).
+                export KWIN_DRM_USE_MODIFIERS=0
+                export KWIN_ALLOW_DMABUF_V6=0
+                export KWIN_TRIPLE_BUFFER=0
                 export PLASMA_PLATFORM=phone:handset
                 export QT_QUICK_CONTROLS_STYLE=Plasma
                 export QT_QUICK_CONTROLS_MOBILE=true
