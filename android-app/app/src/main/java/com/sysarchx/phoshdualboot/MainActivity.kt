@@ -107,6 +107,26 @@ private fun PhoshApp() {
     var remoteCmd by remember { mutableStateOf<RemoteCommand?>(null) }
     var remoteRunning by remember { mutableStateOf(false) }
     var remoteResult by remember { mutableStateOf<String?>(null) }
+    var remoteAutoRun by remember { mutableStateOf(false) }
+
+    fun runRemote(rc: RemoteCommand) {
+        remoteRunning = true
+        scope.launch {
+            val out = withContext(Dispatchers.IO) {
+                try {
+                    val r = Shell.cmd(rc.command).exec()
+                    (r.out + r.err).joinToString("\n")
+                } catch (e: Throwable) {
+                    e.message ?: "erro"
+                }
+            }
+            RemoteDiagService.reportResult(rc.id, out)
+            RemoteDiagService.pending = null
+            remoteResult = out
+            remoteCmd = null
+            remoteRunning = false
+        }
+    }
 
     var showImport by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -203,7 +223,11 @@ private fun PhoshApp() {
         while (true) {
             val p = RemoteDiagService.pending
             if (p != null && remoteCmd == null && !remoteRunning) {
-                remoteCmd = p
+                if (remoteAutoRun) {
+                    runRemote(p)
+                } else {
+                    remoteCmd = p
+                }
             }
             delay(1000)
         }
@@ -622,9 +646,11 @@ private fun PhoshApp() {
                 onDismissRequest = { if (!remoteRunning) { RemoteDiagService.pending = null; remoteCmd = null } },
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(28.dp),
-                title = { Text("Comando remoto", fontWeight = FontWeight.SemiBold) },
+                title = { Text("Conexão remota da VPS", fontWeight = FontWeight.SemiBold) },
                 text = {
                     Column {
+                        Text("Conexão remota da sua VPS solicitada. Confirmar?", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(8.dp))
                         Text(rc.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
                         Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
@@ -638,22 +664,8 @@ private fun PhoshApp() {
                 },
                 confirmButton = {
                     Button(onClick = {
-                        remoteRunning = true
-                        scope.launch {
-                            val out = withContext(Dispatchers.IO) {
-                                try {
-                                    val r = Shell.cmd(rc.command).exec()
-                                    (r.out + r.err).joinToString("\n")
-                                } catch (e: Throwable) {
-                                    e.message ?: "erro"
-                                }
-                            }
-                            RemoteDiagService.reportResult(rc.id, out)
-                            RemoteDiagService.pending = null
-                            remoteResult = out
-                            remoteCmd = null
-                            remoteRunning = false
-                        }
+                        remoteAutoRun = true
+                        runRemote(rc)
                     }, enabled = !remoteRunning, shape = RoundedCornerShape(20.dp)) {
                         Text(if (remoteRunning) "Executando…" else "Confirmar e Executar (Root)")
                     }
