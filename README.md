@@ -44,7 +44,7 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.31.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.32.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
@@ -94,6 +94,10 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Wi-Fi: interface dinâmica, NM gerenciando, wpa_supplicant nl80211, rfkill.
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
+
+## Novidades da v1.1.32
+
+- Corrige erro ao abrir o app: adiciona a permissão `FOREGROUND_SERVICE_DATA_SYNC` exigida no Android 14+ para o serviço de diagnóstico remoto; inicialização do serviço protegida contra falha.
 
 ## Novidades da v1.1.31
 
