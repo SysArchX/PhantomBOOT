@@ -1328,6 +1328,59 @@ chmod 0755 "$MNT/tmp/phosh-inner.sh"
 
 # Compatibilidade: unshare varia muito no Android (toybox/busybox/util-linux).
 # Tentamos modos em ordem de preferencia; /proc ja esta bind-mounted no chroot.
+# Watcher do botao power no lado Android (getevent disponivel aqui).
+(
+    _state=/tmp/phosh-output.state
+    echo on > "$_state" 2>/dev/null || true
+    for _dev in /dev/input/event*; do
+        [ -c "$_dev" ] || continue
+        _evname="${_dev##*/}"
+        _cap="/sys/class/input/$_evname/device/capabilities/key"
+        [ -r "$_cap" ] || continue
+        set -- $(cat "$_cap" 2>/dev/null)
+        _wi=$(( 116 / 64 )); _bi=$(( 116 % 64 ))
+        [ $# -gt "$_wi" ] || continue
+        eval "_wv=\${$((_wi + 1))}"
+        _val=$(( 16#$_wv )) 2>/dev/null || continue
+        [ $(( (_val >> _bi) & 1 )) -eq 1 ] || continue
+        (
+            while :; do
+                getevent "$_dev" 2>/dev/null | while IFS= read -r _et _ec _ev; do
+                    [ -n "$_et" ] || continue
+                    _type=$((0x$_et)) 2>/dev/null || continue
+                    [ "$_type" -eq 1 ] || continue
+                    _code=$((0x$_ec)) 2>/dev/null || continue
+                    [ "$_code" -eq 116 ] || continue
+                    _value=$((0x$_ev)) 2>/dev/null || continue
+                    [ "$_value" -eq 1 ] || continue
+                    _lock=/tmp/phosh-power.lock
+                    while ! mkdir "$_lock" 2>/dev/null; do sleep 0.1; done
+                    _cur=$(cat "$_state" 2>/dev/null)
+                    if [ "$_cur" = "on" ]; then
+                        echo off > "$_state"
+                        for _bf in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+                            [ -w "$_bf" ] 2>/dev/null && cat "$_bf" > /tmp/phosh-saved-brightness 2>/dev/null
+                            echo 0 > "$_bf" 2>/dev/null || true
+                        done
+                    else
+                        echo on > "$_state"
+                        _saved=$(cat /tmp/phosh-saved-brightness 2>/dev/null)
+                        [ -n "$_saved" ] || _saved=128
+                        for _bf in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+                            [ -w "$_bf" ] 2>/dev/null && echo "$_saved" > "$_bf" 2>/dev/null || true
+                        done
+                    fi
+                    rmdir "$_lock" 2>/dev/null || true
+                done
+                sleep 1
+            done
+        ) &
+    done
+    wait
+) &
+_OUTER_POWER_PID=$!
+log "watcher de power (Android) iniciado (pid $_OUTER_POWER_PID)"
+
 SESSION_RC=1
 UNSHARE_BIN=""
 UNSHARE_PREFIX=""
@@ -1437,6 +1490,7 @@ _upload_via_chroot() {
 _upload_via_chroot "session-end"
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
+if [ -n "${_OUTER_POWER_PID:-}" ]; then kill "$_OUTER_POWER_PID" 2>/dev/null || true; wait "$_OUTER_POWER_PID" 2>/dev/null || true; fi
 log "sessao Phosh encerrada (rc=$SESSION_RC); restaurando Android"
 if /system/bin/sh "$EXIT_SCRIPT" natural; then
     SERVICES_STOPPED=0
