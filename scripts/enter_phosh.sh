@@ -698,6 +698,18 @@ fi
 # ---------------------------------------------------------------------------
 # Sessao grafica: namespace de PID + chroot + seatd + dbus + phosh-session
 # ---------------------------------------------------------------------------
+# Plasma: instala o mini logind (fake-logind.py) no chroot se necessario.
+if [ "${SELECTED_DE:-phosh}" = "plasma" ]; then
+    if [ -f "$BASE/scripts/fake-logind.py" ]; then
+        mkdir -p "$MNT/usr/local/bin" 2>/dev/null || true
+        cp -f "$BASE/scripts/fake-logind.py" "$MNT/usr/local/bin/fake-logind.py" 2>/dev/null || true
+        chmod 0755 "$MNT/usr/local/bin/fake-logind.py" 2>/dev/null || true
+        log "fake-logind.py copiado para o chroot"
+    elif [ ! -x "$MNT/usr/local/bin/fake-logind.py" ]; then
+        log "aviso: fake-logind.py ausente no host e no chroot"
+    fi
+fi
+
 log "iniciando sessao Phosh (WLR_BACKENDS=drm,libinput, WLR_DRM_DEVICES=/dev/dri/card0)"
 
 # Sinal de vida durante a troca (evita "tela preta misteriosa")
@@ -1004,6 +1016,37 @@ else
         fi
     else
         log_inner "aviso: dbus-daemon ausente no imagem; gnome-session pode abortar"
+    fi
+fi
+
+# Plasma (KDE): inicia o mini logind (fake-logind.py) para fornecer sessao
+# org.freedesktop.login1 ao KWin, que exige logind para abrir /dev/dri/card0.
+# Sem systemd como PID 1 no Android, o logind real nao cria sessoes; o fake
+# logind simula GetSession/TakeDevice e retorna um fd valido.
+if [ "${PHOSH_SELECTED_DE:-phosh}" = "plasma" ]; then
+    if [ -x /usr/local/bin/fake-logind.py ]; then
+        if command -v python3 >/dev/null 2>&1; then
+            rm -f /var/log/fake-logind.log
+            python3 /usr/local/bin/fake-logind.py > /var/log/fake-logind.log 2>&1 &
+            _flpid=$!
+            _fl=0
+            while [ "$_fl" -lt 50 ]; do
+                if grep -q "Fake logind running" /var/log/fake-logind.log 2>/dev/null; then break; fi
+                if ! kill -0 "$_flpid" 2>/dev/null; then break; fi
+                sleep 0.1
+                _fl=$((_fl + 1))
+            done
+            if grep -q "Fake logind running" /var/log/fake-logind.log 2>/dev/null; then
+                log_inner "fake-logind iniciado (pid $_flpid)"
+            else
+                log_inner "aviso: fake-logind nao iniciou; Plasma pode falhar"
+                cat /var/log/fake-logind.log 2>/dev/null | while IFS= read -r _l; do log_inner "fake-logind: $_l"; done
+            fi
+        else
+            log_inner "aviso: python3 ausente; fake-logind nao pode iniciar"
+        fi
+    else
+        log_inner "aviso: fake-logind.py ausente no chroot; Plasma pode falhar"
     fi
 fi
 
@@ -1390,6 +1433,7 @@ run_session() {
                 else _cmd="phosh-session"; fi
                 ;;
             plasma)
+                export XDG_SESSION_ID=auto
                 export KWIN_DRM_DEVICES=/dev/dri/card0
                 # Evita tela preta em GPUs Mali/MediaTek: KWin nao usa
                 # modificadores DMA-BUF (sem render node utilizavel).

@@ -1,7 +1,6 @@
 package com.sysarchx.phoshdualboot.ui
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -16,75 +15,79 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Paleta pura preta estilo MIUI (Xiaomi): fundo preto, cards escuros, acento laranja MIUI.
-val StatusGreen = Color(0xFF10B981)
-val StatusRed = Color(0xFFEF4444)
-val CardBorder = Color(0xFF2C2C2E)
-private val MiuiOrange = Color(0xFFFF6900)
-private val MiuiBlue = Color(0xFF2979FF)
-private val MiuiBg = Color(0xFF000000)
-private val MiuiCard = Color(0xFF1C1C1E)
-private val MiuiCard2 = Color(0xFF2C2C2E)
-private val MiuiBorder = Color(0xFF3A3A3C)
-private val MiuiText = Color(0xFFFFFFFF)
-private val MiuiTextDim = Color(0xFF999999)
+// Paleta Hacker/CyberPunk sem neon: preto carvao, cinza terminal,
+// acento ambar queimado e verde/teal discretos.
+val StatusGreen = Color(0xFF3FB950)
+val StatusRed = Color(0xFFD9534F)
+val CardBorder = Color(0xFF2A2A2A)
+val AccentAmber = Color(0xFFD98A2B)
+val AccentTeal = Color(0xFF4A9E8F)
+val TerminalGreen = Color(0xFF7EE787)
+val TerminalDim = Color(0xFF8A8A8A)
+val TerminalBg = Color(0xFF0A0A0A)
+val TerminalPanel = Color(0xFF111111)
+val TerminalPanel2 = Color(0xFF161616)
 
 private val PhantomDark = darkColorScheme(
-    primary = MiuiOrange,
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF331A00),
-    onPrimaryContainer = Color(0xFFFFD9B0),
-    secondary = MiuiBlue,
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = MiuiCard2,
-    onSecondaryContainer = Color(0xFFD7E0F0),
-    tertiary = MiuiBlue,
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFF0B2A3A),
-    onTertiaryContainer = Color(0xFFB9E8FF),
-    background = MiuiBg,
-    onBackground = MiuiText,
-    surface = MiuiBg,
-    onSurface = MiuiText,
-    surfaceVariant = MiuiCard,
-    onSurfaceVariant = MiuiTextDim,
-    outline = MiuiBorder,
-    outlineVariant = MiuiBorder,
+    primary = AccentAmber,
+    onPrimary = Color(0xFF0A0A0A),
+    primaryContainer = Color(0xFF2A1D0C),
+    onPrimaryContainer = Color(0xFFF0C48A),
+    secondary = AccentTeal,
+    onSecondary = Color(0xFF0A0A0A),
+    secondaryContainer = Color(0xFF14211F),
+    onSecondaryContainer = Color(0xFFB8DED6),
+    tertiary = AccentTeal,
+    onTertiary = Color(0xFF0A0A0A),
+    tertiaryContainer = Color(0xFF14211F),
+    onTertiaryContainer = Color(0xFFB8DED6),
+    background = TerminalBg,
+    onBackground = Color(0xFFE6E6E6),
+    surface = TerminalBg,
+    onSurface = Color(0xFFE6E6E6),
+    surfaceVariant = TerminalPanel,
+    onSurfaceVariant = TerminalDim,
+    outline = CardBorder,
+    outlineVariant = CardBorder,
     error = StatusRed,
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFF3A1515),
-    onErrorContainer = Color(0xFFFFDADA),
+    onError = Color(0xFF0A0A0A),
+    errorContainer = Color(0xFF2A1212),
+    onErrorContainer = Color(0xFFF0B8B8),
 )
 
 private val PhantomLight = lightColorScheme(
-    primary = Color(0xFFFF6900),
+    primary = Color(0xFF9A5B12),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFE0CC),
-    onPrimaryContainer = Color(0xFF331A00),
-    secondary = Color(0xFF2979FF),
+    primaryContainer = Color(0xFFF5E3CC),
+    onPrimaryContainer = Color(0xFF2A1D0C),
+    secondary = Color(0xFF2F6F64),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE3F2FD),
-    onSecondaryContainer = Color(0xFF0B2A3A),
-    background = Color(0xFFF4F7FB),
-    onBackground = Color(0xFF0B1220),
-    surface = Color(0xFFF4F7FB),
-    onSurface = Color(0xFF0B1220),
+    secondaryContainer = Color(0xFFD8EDE8),
+    onSecondaryContainer = Color(0xFF10211E),
+    background = Color(0xFFF2F2F0),
+    onBackground = Color(0xFF111111),
+    surface = Color(0xFFF2F2F0),
+    onSurface = Color(0xFF111111),
     surfaceVariant = Color(0xFFFFFFFF),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
-    error = Color(0xFFD93025),
+    onSurfaceVariant = Color(0xFF555555),
+    outline = Color(0xFFCCCCCC),
+    outlineVariant = Color(0xFFDDDDDD),
+    error = Color(0xFFB3261E),
     onError = Color.White,
-    errorContainer = Color(0xFFFBEAEA),
+    errorContainer = Color(0xFFF9DEDC),
     onErrorContainer = Color(0xFF410002),
 )
 
+private val Mono = FontFamily.Monospace
+
 private val PhantomTypography = Typography(
-    headlineLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 40.sp),
-    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp),
-    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
-    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp),
+    headlineLarge = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 1.sp),
+    titleLarge = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp, letterSpacing = 0.5.sp),
+    bodyLarge = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+    bodyMedium = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
+    bodySmall = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 15.sp),
+    labelLarge = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 1.sp),
+    labelMedium = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.5.sp),
 )
 
 @Composable

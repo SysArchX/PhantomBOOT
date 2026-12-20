@@ -148,7 +148,7 @@ class DownloadService : Service() {
         const val EXTRA_URL = "url"
         const val EXTRA_VERSION = "version"
         private const val CHANNEL_ID = "phoshdualboot_download"
-        private const val NOTIF_ID = 4242
+        private const val NOTIF_ID = 4244
 
         private val _progress = MutableStateFlow(DownloadProgress())
         val progress: StateFlow<DownloadProgress> = _progress
