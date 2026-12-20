@@ -945,6 +945,8 @@ plugins=keyfile
 wifi.scan-rand-mac-address=no
 match-device=interface-name:$WLAN_IF
 managed=1
+[wifi]
+backend=wpa_supplicant
 NMCONF
 if [ -x /usr/sbin/NetworkManager ]; then
     # NetworkManager gerencia o Wi-Fi (e o wpa_supplicant) por conta propria.
@@ -1016,8 +1018,8 @@ fi
 mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
 cat > /home/user/phoc.ini <<'PHOCINI'
 [output:DSI-1]
-mode=1080x2340@90Hz
-scale=2.25
+mode=1080x2340@60Hz
+scale=2.0
 PHOCINI
 chown 1000:1000 /home/user/phoc.ini 2>/dev/null || true
 # CSS para o notch: empurra o painel para baixo da camera frontal.
