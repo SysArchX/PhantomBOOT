@@ -44,7 +44,7 @@ No Ubuntu ARM64/x86_64 com Java 17 e Android SDK:
 ./build_apk.sh
 ```
 
-O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.35.apk`.
+O script verifica/instala o OpenJDK 17, baixa o Android SDK se necessário, instala `platforms;android-35` e `build-tools;35.0.0`, compila e gera `PhantomBOOT-1.1.36.apk`.
 
 Em arquitetura ARM64, os binários do Android SDK são x86_64; é necessário ter o `box64` com `binfmt_misc` habilitado.
 
@@ -104,6 +104,10 @@ PHOSH_UPLOAD_TOKEN=49ae688e43baec746d5e939d7667bdef python3 scripts/vps_server.p
 ```
 
 Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico no aparelho.
+
+## Novidades da v1.1.36
+
+- Confirmação remota única: após aceitar, os próximos comandos rodam automaticamente.
 
 ## Novidades da v1.1.35
 

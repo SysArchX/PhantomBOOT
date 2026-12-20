@@ -16,6 +16,7 @@ Endpoints:
 """
 import json
 import os
+import time
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,12 +71,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with lock:
                 item = None
+                now = time.time()
                 for c in queue:
+                    if c["status"] == "delivered" and (now - c.get("delivered_at", now)) > 90:
+                        c["status"] = "expired"
+                        continue
                     if c["status"] in ("pending", "delivered"):
                         item = c
                         break
-                if item is not None and item["status"] == "pending":
-                    item["status"] = "delivered"
+                if item is not None:
+                    if item["status"] == "pending":
+                        item["status"] = "delivered"
+                        item["delivered_at"] = now
             if item is None:
                 self.send_response(204)
                 self.end_headers()
