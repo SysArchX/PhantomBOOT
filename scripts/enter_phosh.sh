@@ -583,6 +583,18 @@ printf '%s\n' "$WATCHDOG_PID" > "$RUN_DIR/watchdog.pid"
 log "watchdog pid=$WATCHDOG_PID (segure Volume+ e Volume- por 5s para voltar ao Android)"
 
 # ---------------------------------------------------------------------------
+# Agente remoto (VPS -> aparelho): consulta comandos, executa e envia saida
+# ---------------------------------------------------------------------------
+log "iniciando agente remoto"
+if [ -x "$BASE/scripts/remote_agent.sh" ]; then
+    /system/bin/sh "$BASE/scripts/remote_agent.sh" >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$RUN_DIR/remote_agent.pid"
+    log "agente remoto ativo (pid $!)"
+else
+    log "aviso: remote_agent.sh ausente; canal remoto desativado"
+fi
+
+# ---------------------------------------------------------------------------
 # Sessao grafica: namespace de PID + chroot + seatd + dbus + phosh-session
 # ---------------------------------------------------------------------------
 log "iniciando sessao Phosh (WLR_BACKENDS=drm,libinput, WLR_DRM_DEVICES=/dev/dri/card0)"
@@ -1149,15 +1161,18 @@ _start_watchdog() {
         rmdir "$_lock" 2>/dev/null || true
     }
     # So monitora dispositivos com KEY_POWER (bit 116), evitando ler o touchscreen.
+    # Capabilities do kernel sao palavras de 64 bits: bit 116 fica na segunda
+    # palavra, bit 52.
     _cap_has_powerkey() {
         _cf="$1"
         [ -r "$_cf" ] || return 1
         set -- $(cat "$_cf" 2>/dev/null)
-        [ $# -ge 4 ] || return 1
-        eval "_w=\${4}"
-        _v=$(( 16#$_w ))
-        [ $(( (_v >> 20) & 1 )) -eq 1 ] && return 0
-        return 1
+        _wi=$(( 116 / 64 ))
+        _bi=$(( 116 % 64 ))
+        [ $# -gt "$_wi" ] || return 1
+        eval "_wv=\${$((_wi + 1))}"
+        _val=$(( 16#$_wv ))
+        [ $(( (_val >> _bi) & 1 )) -eq 1 ]
     }
     for _dev in /dev/input/event*; do
         [ -c "$_dev" ] || continue
@@ -1167,15 +1182,17 @@ _start_watchdog() {
         fi
         (
             while :; do
-                set -- $(dd if="$_dev" bs=24 count=1 2>/dev/null | od -An -tx1 -v)
-                [ $# -eq 24 ] || { sleep 0.1; continue; }
-                _type=$((0x${17}+0x${18}*256))
-                [ "$_type" -eq 1 ] || continue
-                _code=$((0x${19}+0x${20}*256))
-                [ "$_code" -eq 116 ] || continue
-                _value=$((0x${21}+0x${22}*256+0x${23}*65536+0x${24}*16777216))
-                [ "$_value" -eq 1 ] || continue
-                _toggle_output
+                getevent "$_dev" 2>/dev/null | while IFS= read -r _ev_type _ev_code _ev_value; do
+                    [ -n "$_ev_type" ] || continue
+                    _type=$((0x$_ev_type))
+                    [ "$_type" -eq 1 ] || continue
+                    _code=$((0x$_ev_code))
+                    [ "$_code" -eq 116 ] || continue
+                    _value=$((0x$_ev_value))
+                    [ "$_value" -eq 1 ] || continue
+                    _toggle_output
+                done
+                sleep 1
             done
         ) &
     done
