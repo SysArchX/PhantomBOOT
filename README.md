@@ -95,6 +95,16 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
 
+## Servidor VPS (diagnostico remoto)
+
+Para habilitar os endpoints `/remote/*` e o envio de logs, rode na VPS:
+
+```bash
+PHOSH_UPLOAD_TOKEN=49ae688e43baec746d5e939d7667bdef python3 scripts/vps_server.py
+```
+
+Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico no aparelho.
+
 ## Novidades da v1.1.33
 
 - Usa o renderizador pixman por padrão (mais estável neste hardware) em vez do gles2; gles2 vira fallback.

@@ -12,3 +12,4 @@ android-app/app/build/
 *.iml
 
 local.properties
+__pycache__/
