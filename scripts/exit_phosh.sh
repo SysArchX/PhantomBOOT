@@ -363,6 +363,8 @@ if [ "$(getprop init.svc.zygote 2>/dev/null || true)" != "running" ]; then
 fi
 
 # Devolve o controle do Wi-Fi a One UI.
+ip link set wlan0 up 2>/dev/null || true
+rfkill unblock all 2>/dev/null || true
 start wpa_supplicant 2>/dev/null || true
 start vendor.wpa_supplicant 2>/dev/null || true
 for _wsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy; do

@@ -134,6 +134,10 @@ for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
 done
 apt-get update
 
+# Remove pacotes residuais de testes anteriores.
+apt-get purge -y foot konsole sxmo-utils sway waybar wofi lisgd wvkbd plasma-mobile kwin-wayland 2>/dev/null || true
+apt-get autoremove -y 2>/dev/null || true
+
 echo "[chroot] instalando seatd, Mesa, evtest e utilitarios"
 apt-get install -y --no-install-recommends \
     seatd \
