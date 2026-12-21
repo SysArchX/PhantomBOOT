@@ -1133,6 +1133,12 @@ rfkill unblock all 2>/dev/null || true
 rfkill unblock wifi 2>/dev/null || true
 ip link set "$WLAN_IF" up 2>/dev/null || true
 iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+# Desativa suspensao de energia do chip Wi-Fi (MediaTek entra em sleep e some).
+_WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+[ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
+for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
+    [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
+done
 # Teste direto de scan (bypass do NM) para confirmar que o chip ve redes.
 log_inner "scan direto (iw): $(iw dev "$WLAN_IF" scan 2>&1 | grep -iE 'SSID:' | head -5 | tr '\n' ' ')"
 # Confirma que o udev tem db da interface de rede.
@@ -1284,6 +1290,8 @@ fi
         fi
         ip link set "$WLAN_IF" up 2>/dev/null || true
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+        _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+        [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
     done
 ) &
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
@@ -1518,28 +1526,19 @@ log_inner "backlight ajustado para o maximo"
 # CSS para o notch: empurra a barra inteira para baixo do notch central e margem segura nos cantos.
 cat > /etc/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
-phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
-phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
-phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
-phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
