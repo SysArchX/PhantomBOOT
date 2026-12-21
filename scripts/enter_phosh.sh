@@ -975,22 +975,31 @@ ID_INPUT_KEY=1"
     done
     log_inner "banco udev semeado manualmente: $_seeded dispositivo(s)"
 }
-if [ "$(ls /run/udev/data/c13:* 2>/dev/null | wc -l)" -eq 0 ]; then
-    seed_udev_db
-fi
+# Semeia o banco do udev para todo evento que ainda nao tenha db (nao apenas
+# quando todos faltam): o udevd do chroot as vezes gera db para teclado/volume
+# mas nao para o touchscreen, e o libinput entao nao ve o toque.
+seed_udev_db
 if command -v udevadm >/dev/null 2>&1; then
     for _ev in /dev/input/event*; do
         [ -e "$_ev" ] || continue
         log_inner "udev $_ev: $(udevadm info -q property -n "$_ev" 2>/dev/null | grep -E '^ID_INPUT' | tr '\n' ' ')"
     done
 fi
-# Garante que o usuario da sessao pode abrir os eventos de input.
+# Garante que o usuario da sessao pode abrir os eventos de input: o grupo 1004 do
+# Android pode nao existir no chroot, entao torna os eventos acessiveis (0666)
+# e adiciona o user aos grupos 1004/1005 (input/audio) se possivel.
+getent group 1004 >/dev/null 2>&1 || groupadd -g 1004 android_input 2>/dev/null || true
+getent group 1005 >/dev/null 2>&1 || groupadd -g 1005 android_audio 2>/dev/null || true
+usermod -aG 1004,1005 user 2>/dev/null || true
 for _ev in /dev/input/event*; do
     [ -e "$_ev" ] || continue
-    if ! su -s /bin/sh user -c "test -r '$_ev' && test -w '$_ev'" >/dev/null 2>&1; then
-        chmod 0666 "$_ev" 2>/dev/null || true
-        log_inner "liberado acesso do user a $_ev (chmod 0666)"
-    fi
+    chmod 0666 "$_ev" 2>/dev/null || true
+done
+log_inner "acesso aos eventos de input liberado (chmod 0666)"
+# Re-anuncia os eventos de input para o udevd gerar/atualizar o banco.
+for _ue in /sys/class/input/event*; do
+    [ -e "$_ue/uevent" ] || continue
+    echo change > "$_ue/uevent" 2>/dev/null || true
 done
 
 # D-Bus do sistema: sem um system bus VIVO o gnome-session/phosh aborta
@@ -1082,6 +1091,11 @@ log_inner "estado de $WLAN_IF antes do NM: $(ip addr show "$WLAN_IF" 2>&1 | head
 # wpa_supplicant sozinho (evita conflito de dois supplicants no mesmo wlan0).
 pkill -x wpa_supplicant 2>/dev/null || true
 sleep 0.3
+# Garante que a interface esta pronta para o NM: up, rfkill desbloqueado, power_save off.
+rfkill unblock all 2>/dev/null || true
+rfkill unblock wifi 2>/dev/null || true
+ip link set "$WLAN_IF" up 2>/dev/null || true
+iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
 # Remove o plugin ifupdown/managed=false do Debian para o NM cuidar do wlan0.
 mkdir -p /etc/NetworkManager/conf.d /run/wpa_supplicant 2>/dev/null || true
 cat > /etc/NetworkManager/NetworkManager.conf <<NMMAIN
@@ -1100,8 +1114,15 @@ wifi.backend=wpa_supplicant
 match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
-# Remove conexoes anteriores para evitar perfis com interface errada.
-rm -f /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
+# Preserva perfis salvos; remove apenas perfis com interface errada.
+for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
+    [ -e "$_nc" ] || continue
+    if grep -q "interface-name=$WLAN_IF" "$_nc" 2>/dev/null; then
+        :
+    else
+        rm -f "$_nc" 2>/dev/null || true
+    fi
+done
 if [ -x /usr/sbin/NetworkManager ]; then
     stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
@@ -1112,11 +1133,14 @@ if [ -x /usr/sbin/NetworkManager ]; then
             log_inner "nmcli set managed ($_try): ${_mout:-ok}"
             sleep 1
         done
+        nmcli networking on 2>/dev/null || true
         nmcli radio wifi on 2>/dev/null || true
+        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
         nmcli device wifi rescan 2>/dev/null || true
         sleep 2
         nmcli device wifi rescan 2>/dev/null || true
-        log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -E 'GENERAL.STATE|GENERAL.CONNECTION|IP4.ADDRESS' | tr '\n' ' ')"
+        log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address' | tr '\n' ' ')"
+        log_inner "wifi list: $(nmcli device wifi list 2>&1 | head -5 | tr '\n' ' ')"
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
@@ -1264,13 +1288,22 @@ if command -v pipewire >/dev/null 2>&1; then
     fi
     if command -v pactl >/dev/null 2>&1; then
         _sinks="$(_user_run 'pactl list short sinks' | awk '{print $2}')"
-        if [ -z "$_sinks" ]; then
-            _user_run "pactl load-module module-alsa-sink device=hw:${_ACARD},0 sink_name=speaker" >/dev/null 2>&1 || true
-            sleep 1
-        fi
-        _first_sink="$(_user_run 'pactl list short sinks' | awk 'NR==1{print $2}')"
-        [ -n "$_first_sink" ] && _user_run "pactl set-default-sink $_first_sink" >/dev/null 2>&1 || true
+        # Se so existir auto_null (fallback do pulse), forca um sink ALSA real.
+        case "$_sinks" in
+            *auto_null*|"")
+                _user_run "pactl load-module module-alsa-sink device=hw:${_ACARD},0 sink_name=speaker" >/dev/null 2>&1 || true
+                sleep 1
+                ;;
+        esac
+        # Prefere um sink que nao seja auto_null.
+        _real_sink="$(_user_run 'pactl list short sinks' | awk '$2 !~ /auto_null/ {print $2; exit}')"
+        [ -z "$_real_sink" ] && _real_sink="$(_user_run 'pactl list short sinks' | awk 'NR==1{print $2}')"
+        [ -n "$_real_sink" ] && _user_run "pactl set-default-sink $_real_sink" >/dev/null 2>&1 || true
+        # Tenta tambem o sink UCM real (HiFi Speaker) se existir.
+        _ucm_sink="$(_user_run 'pactl list short sinks' | awk '/alsa_output\.platform-sound/ {print $2; exit}')"
+        [ -n "$_ucm_sink" ] && _user_run "pactl set-default-sink $_ucm_sink" >/dev/null 2>&1 || true
         log_inner "audio: pactl=$(_user_run 'pactl list short sinks' | tr '\n' ' ')"
+        log_inner "audio: default_sink=$(_user_run 'pactl get-default-sink' 2>/dev/null || echo '?')"
     else
         log_inner "aviso: pactl ausente"
     fi
@@ -1303,8 +1336,9 @@ if command -v setterm >/dev/null 2>&1; then
 fi
 
 # phoc.ini: usa o modo real aceito pelo driver DRM (DSI-1).
-# O painel do A17 so anuncia 1080x2340@90 e @60: usamos @60 com scale=2.25
-# para reduzir a area logica renderizada por Cairo/GTK (720x1560 nao existe no DRM).
+# O painel do A17 so anuncia 1080x2340@90 e @60: renderizamos em 1080x2340@60 com
+# scale=1.5 (area logica ~720x1560, "720p") para reduzir carga de pixman e deixar
+# a UI mais legivel (scale=2.25 deixava tudo muito pequeno).
 mkdir -p /home/user/.config/phoc /home/user/.config/gtk-3.0 /home/user/.config/gtk-4.0 2>/dev/null || true
 _DSI_MODES="$(cat /sys/class/drm/card0-DSI-1/modes 2>/dev/null || true)"
 log_inner "modes DSI-1 no kernel: $(printf '%s' "$_DSI_MODES" | tr '\n' ' ')"
@@ -1329,9 +1363,17 @@ if printf '%s\n' "$_DSI_MODES" | grep -qx '720x1560'; then
     log_inner "720x1560 aceito pelo driver DRM; usando scale=1.5"
     set_phoc_mode "720x1560@60Hz" "1.5"
 else
-    log_inner "720x1560 nao existe no DRM; usando 1080x2340@60Hz scale=2.25"
-    set_phoc_mode "1080x2340@60Hz" "2.25"
+    log_inner "720x1560 nao existe no DRM; usando 1080x2340@60Hz scale=1.5 (area logica ~720x1560)"
+    set_phoc_mode "1080x2340@60Hz" "1.5"
 fi
+# Backlight no maximo: o Android pode deixar o painel dimmed ao parar a UI.
+for _bl in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+    [ -e "$_bl" ] || continue
+    _mx="$(cat "${_bl%/*}/max_brightness" 2>/dev/null || true)"
+    [ -n "$_mx" ] && echo "$_mx" > "$_bl" 2>/dev/null || true
+done
+log_inner "backlight ajustado para o maximo"
+
 # CSS para o notch: empurra o painel para baixo da camera frontal.
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 56px; min-height: 32px; }
@@ -1403,9 +1445,9 @@ run_session() {
             case "$_wout" in
                 *1080x2340*) log_inner "modo 1080x2340 ativo" ;;
                 *)
-                    log_inner "aplicando fallback wlr-randr 1080x2340@60 scale=1.75"
-                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.75" >/tmp/run-out/wlr-fallback.log 2>&1 || true
-                    set_phoc_mode "1080x2340@60Hz" "1.75"
+                    log_inner "aplicando fallback wlr-randr 1080x2340@60 scale=1.5"
+                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.5" >/tmp/run-out/wlr-fallback.log 2>&1 || true
+                    set_phoc_mode "1080x2340@60Hz" "1.5"
                     ;;
             esac
         fi
@@ -1686,6 +1728,12 @@ for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -w "$_g" ] && echo performance > "$_g" 2>/dev/null || true
 done
 log "governor performance aplicado em todos os nucleos"
+# Backlight no maximo antes de entrar no Phosh (evita tela escura).
+for _bl in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
+    [ -e "$_bl" ] || continue
+    _mx="$(cat "${_bl%/*}/max_brightness" 2>/dev/null || true)"
+    [ -n "$_mx" ] && echo "$_mx" > "$_bl" 2>/dev/null || true
+done
 
 # Libera os nucleos Cortex-A76 (cpu6,7) para o Phosh: a sessao e lancada pelo app
 # em um cgroup restrito (cpu0,1). Move este processo para um cgroup com todos
