@@ -151,6 +151,7 @@ log "PhoshDualBoot: entrando em Debian Phosh (DRM/KMS nativo)"
 log "imagem: $IMG"
 
 mkdir -p "$BASE" "$RUN_DIR" || die "nao foi possivel criar $RUN_DIR"
+chmod 1777 "$RUN_DIR" 2>/dev/null || true
 
 # Lock contra duas sessoes simultaneas. Lock de processo morto e reciclado.
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
@@ -597,9 +598,15 @@ log "cpufreq governor: performance"
 
 # Libera a interface wlan0 do Android para uso pelo Debian (Phosh/Wi-Fi).
 log "liberando wlan0 do Android (supplicant + HALs de Wi-Fi)"
+# Desliga o Wi-Fi pelo framework Android: sem isso o system_server/WifiService
+# continua vivo (zygote ativo) e religa wpa_supplicant/HAL, derrubando wlan0.
+if command -v svc >/dev/null 2>&1; then svc wifi disable 2>/dev/null || true; fi
+if command -v cmd >/dev/null 2>&1; then cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true; fi
+settings put global wifi_on 0 2>/dev/null || true
+sleep 1
 stop wpa_supplicant 2>/dev/null || true
 stop vendor.wpa_supplicant 2>/dev/null || true
-for _wsvc in wificond vendor.wifi_hal_ext vendor.wifi_hal_legacy wlan_assistant; do
+for _wsvc in wificond vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl wlan_assistant; do
     stop "$_wsvc" 2>/dev/null || true
 done
 # Mata o wpa_supplicant do Android agressivamente (incluindo /vendor/bin/hw/).
@@ -1047,11 +1054,20 @@ if command -v ip >/dev/null 2>&1; then
         sleep 0.5
     done
 fi
+log_inner "estado de $WLAN_IF antes do NM: $(ip addr show "$WLAN_IF" 2>&1 | head -2 | tr '\n' ' ')"
 # Garante que o NetworkManager gerencie a interface Wi-Fi e controle o
 # wpa_supplicant sozinho (evita conflito de dois supplicants no mesmo wlan0).
 pkill -x wpa_supplicant 2>/dev/null || true
 sleep 0.3
+# Remove o plugin ifupdown/managed=false do Debian para o NM cuidar do wlan0.
 mkdir -p /etc/NetworkManager/conf.d /run/wpa_supplicant 2>/dev/null || true
+cat > /etc/NetworkManager/NetworkManager.conf <<NMMAIN
+[main]
+plugins=keyfile
+[device]
+wifi.scan-rand-mac-address=no
+wifi.backend=wpa_supplicant
+NMMAIN
 cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<NMCONF
 [main]
 plugins=keyfile
@@ -1064,18 +1080,20 @@ NMCONF
 # Remove conexoes anteriores para evitar perfis com interface errada.
 rm -f /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
 if [ -x /usr/sbin/NetworkManager ]; then
-    /usr/sbin/NetworkManager --no-daemon --log-level=INFO >/tmp/run-out/nm.log 2>&1 &
+    /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
         sleep 3
         for _try in 1 2 3 4 5; do
-            nmcli device set "$WLAN_IF" managed yes 2>/dev/null && break
+            _mout="$(nmcli device set "$WLAN_IF" managed yes 2>&1)"
+            log_inner "nmcli set managed ($_try): ${_mout:-ok}"
             sleep 1
         done
         nmcli radio wifi on 2>/dev/null || true
         nmcli device wifi rescan 2>/dev/null || true
         sleep 2
         nmcli device wifi rescan 2>/dev/null || true
+        log_inner "nmcli device $WLAN_IF: $(nmcli -f GENERAL.STATE,DEVICE device show "$WLAN_IF" 2>&1 | tr '\n' ' ')"
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
@@ -1108,6 +1126,11 @@ if [ -d /dev/snd ]; then
 else
     log_inner "aviso: /dev/snd ausente"
 fi
+# /tmp/run-out e o RUN_DIR do Android (root 755). O user precisa escrever os
+# logs do pipewire/wireplumber/wlr-randr ali; senao o redirecionamento falha
+# antes de executar o comando e o audio nunca sobe.
+chmod 1777 /tmp/run-out 2>/dev/null || true
+rm -f /tmp/run-out/pipewire.log /tmp/run-out/wireplumber.log /tmp/run-out/pipewire-pulse.log 2>/dev/null || true
 # Sessao D-Bus persistente do usuario (PipeWire/WirePlumber/Phosh usam a mesma).
 BUS_PATH=/run/user/1000/bus
 rm -f "$BUS_PATH" /run/user/1000/dbus-session.txt 2>/dev/null || true
@@ -1163,11 +1186,11 @@ else
     log_inner "aviso: amixer ausente (alsa-utils nao instalado)"
 fi
 # Tenta instalar pacotes de audio uma vez, se estiverem ausentes.
-if ! command -v pipewire >/dev/null 2>&1; then
+if ! command -v pipewire >/dev/null 2>&1 || ! command -v aplay >/dev/null 2>&1 || ! command -v amixer >/dev/null 2>&1 || ! command -v alsactl >/dev/null 2>&1; then
     if [ ! -f /tmp/run-out/.audio-pkgs-tried ]; then
         : > /tmp/run-out/.audio-pkgs-tried
         if command -v apt-get >/dev/null 2>&1; then
-            log_inner "audio: pipewire ausente; tentando instalar pacotes via apt-get..."
+            log_inner "audio: pacotes ausentes (pipewire/alsa-utils); tentando instalar via apt-get..."
             (
                 apt-get update >/tmp/run-out/apt-update.log 2>&1 && \
                 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -1208,7 +1231,14 @@ if command -v pipewire >/dev/null 2>&1; then
     sleep 1
     _user_run 'nohup pipewire-pulse >/tmp/run-out/pipewire-pulse.log 2>&1 &'
     sleep 2
-    log_inner "audio: pipewire=$(_user_run "pgrep -x pipewire >/dev/null && echo running || echo stopped") wireplumber=$(_user_run "pgrep -x wireplumber >/dev/null && echo running || echo stopped") pulse=$(_user_run "pgrep -x pipewire-pulse >/dev/null && echo running || echo stopped")"
+    _pw_r="$(_user_run "pgrep -x pipewire >/dev/null && echo running || echo stopped")"
+    _wp_r="$(_user_run "pgrep -x wireplumber >/dev/null && echo running || echo stopped")"
+    _pp_r="$(_user_run "pgrep -x pipewire-pulse >/dev/null && echo running || echo stopped")"
+    log_inner "audio: pipewire=$_pw_r wireplumber=$_wp_r pulse=$_pp_r"
+    if [ "$_pw_r" != "running" ]; then
+        log_inner "audio: pipewire.log: $(tail -n 8 /tmp/run-out/pipewire.log 2>/dev/null | tr '\n' ' ')"
+        log_inner "audio: wireplumber.log: $(tail -n 8 /tmp/run-out/wireplumber.log 2>/dev/null | tr '\n' ' ')"
+    fi
     if command -v pactl >/dev/null 2>&1; then
         _sinks="$(_user_run 'pactl list short sinks' | awk '{print $2}')"
         if [ -z "$_sinks" ]; then
@@ -1257,19 +1287,20 @@ _DSI_MODES="$(cat /sys/class/drm/card0-DSI-1/modes 2>/dev/null || true)"
 log_inner "modes DSI-1 no kernel: $(printf '%s' "$_DSI_MODES" | tr '\n' ' ')"
 set_phoc_mode() {
     _pmode="$1"; _pscale="$2"
-    cat > /home/user/.config/phoc.ini <<PHOCMODE
+    # O phosh-session passa -C /etc/phosh/phoc.ini (se existir) ou
+    # /usr/share/phosh/phoc.ini ao phoc. ~/.config/phoc.ini NAO e lido.
+    mkdir -p /etc/phosh /home/user/.config/phoc 2>/dev/null || true
+    cat > /etc/phosh/phoc.ini <<PHOCMODE
 [output:DSI-1]
-mode=$_pmode
-scale=$_pscale
+mode = $_pmode
+scale = $_pscale
 PHOCMODE
-    cp -f /home/user/.config/phoc.ini /home/user/phoc.ini 2>/dev/null || true
-    cat > /home/user/.config/phoc/phoc.ini <<PHOCMODE
-[output:DSI-1]
-mode=$_pmode
-scale=$_pscale
-PHOCMODE
+    cp -f /etc/phosh/phoc.ini /home/user/.config/phoc.ini 2>/dev/null || true
+    cp -f /etc/phosh/phoc.ini /home/user/phoc.ini 2>/dev/null || true
+    cp -f /etc/phosh/phoc.ini /home/user/.config/phoc/phoc.ini 2>/dev/null || true
     chown -R 1000:1000 /home/user/.config/phoc.ini /home/user/phoc.ini /home/user/.config/phoc 2>/dev/null || true
-    log_inner "phoc.ini: mode=$_pmode scale=$_pscale"
+    chmod 0644 /etc/phosh/phoc.ini 2>/dev/null || true
+    log_inner "phoc.ini: /etc/phosh/phoc.ini mode=$_pmode scale=$_pscale"
 }
 if printf '%s\n' "$_DSI_MODES" | grep -qx '720x1560'; then
     log_inner "720x1560 aceito pelo driver DRM; usando scale=1.5"
