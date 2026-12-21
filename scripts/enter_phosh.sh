@@ -602,7 +602,16 @@ stop vendor.wpa_supplicant 2>/dev/null || true
 for _wsvc in wificond vendor.wifi_hal_ext vendor.wifi_hal_legacy wlan_assistant; do
     stop "$_wsvc" 2>/dev/null || true
 done
+# Mata o wpa_supplicant do Android agressivamente (incluindo /vendor/bin/hw/).
 pkill -f wpa_supplicant 2>/dev/null || true
+pkill -9 -f 'wpa_supplicant' 2>/dev/null || true
+for _wpid in $(pgrep -f wpa_supplicant 2>/dev/null); do
+    kill -9 "$_wpid" 2>/dev/null || true
+done
+# Libera a interface wlan0 explicitamente.
+ip link set wlan0 down 2>/dev/null || true
+sleep 1
+ip link set wlan0 up 2>/dev/null || true
 # Limpa sockets antigos do wpa_supplicant.
 rm -f /data/misc/wifi/sockets/* 2>/dev/null || true
 mkdir -p /data/misc/wifi/sockets 2>/dev/null || true
@@ -1371,7 +1380,8 @@ run_session() {
         export GALLIUM_DRIVER=llvmpipe
         export LP_NUM_THREADS=4
         export WLR_DRM_NO_MODIFIERS=1
-        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=0
+        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+        export WLR_DRM_NO_ATOMIC=1
         export WLR_NO_HARDWARE_CURSORS=1
         export WLR_DEBUG=error
         export NO_AT_BRIDGE=1
@@ -1384,17 +1394,9 @@ run_session() {
         _cmd="phosh-session"
         printf '[chroot] ambiente selecionado: %s -> %s\n' "$_de" "$_cmd"
         if [ -S /run/user/1000/bus ]; then
-            if command -v nice >/dev/null 2>&1; then
-                exec nice -n -10 $_cmd
-            else
-                exec $_cmd
-            fi
+            exec $_cmd
         fi
-        if command -v nice >/dev/null 2>&1; then
-            exec nice -n -10 dbus-run-session -- $_cmd
-        else
-            exec dbus-run-session -- $_cmd
-        fi
+        exec dbus-run-session -- $_cmd
     ' >> "$_slog" 2>&1
     _rc=$?
     kill "$_syncpid" 2>/dev/null || true
@@ -1456,18 +1458,18 @@ _start_watchdog() {
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta gles2 primeiro (mais rapido via GPU/llvmpipe); cai para pixman se falhar.
-run_session gles2
+# Tenta pixman primeiro (estavel, sem artefatos); cai para gles2 se falhar.
+run_session pixman
 SESSION_RC=$?
 if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "gles2 falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
     set_phoc_mode "1080x2340@60Hz" "1.75"
-    run_session gles2
+    run_session pixman
     SESSION_RC=$?
 fi
 if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman"
-    run_session pixman
+    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
+    run_session gles2
     SESSION_RC=$?
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
