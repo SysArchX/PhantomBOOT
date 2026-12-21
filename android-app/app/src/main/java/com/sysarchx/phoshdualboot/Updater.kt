@@ -14,6 +14,12 @@ data class UpdateInfo(
     val notes: String,
 )
 
+sealed class UpdateCheckResult {
+    data class Available(val info: UpdateInfo) : UpdateCheckResult()
+    object UpToDate : UpdateCheckResult()
+    object NoNetwork : UpdateCheckResult()
+}
+
 /** Consulta a ultima release no GitHub, baixa o APK e instala com root. */
 object Updater {
     private const val API = "https://api.github.com/repos/SysArchX/PhantomBOOT/releases/latest"
@@ -26,8 +32,8 @@ object Updater {
         }
     }
 
-    /** Retorna a atualizacao disponivel, ou null se ja esta na ultima versao. */
-    fun check(context: Context): UpdateInfo? {
+    /** Verifica atualizacao; distingue up-to-date de sem rede. */
+    fun check(context: Context): UpdateCheckResult {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(API).openConnection() as HttpURLConnection).apply {
@@ -37,12 +43,12 @@ object Updater {
                 setRequestProperty("User-Agent", "PhoshDualBoot")
                 setRequestProperty("Accept", "application/vnd.github+json")
             }
-            if (conn.responseCode !in 200..299) return null
+            if (conn.responseCode !in 200..299) return UpdateCheckResult.NoNetwork
             val json = JSONObject(conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
             val version = json.optString("tag_name").trim().removePrefix("v").removePrefix("V")
-            if (version.isBlank()) return null
-            if (!isNewer(version, currentVersion(context))) return null
-            val assets = json.optJSONArray("assets") ?: return null
+            if (version.isBlank()) return UpdateCheckResult.NoNetwork
+            if (!isNewer(version, currentVersion(context))) return UpdateCheckResult.UpToDate
+            val assets = json.optJSONArray("assets") ?: return UpdateCheckResult.UpToDate
             var apkUrl: String? = null
             var size = 0L
             for (i in 0 until assets.length()) {
@@ -54,11 +60,11 @@ object Updater {
                     break
                 }
             }
-            val url = apkUrl ?: return null
-            if (url.isBlank()) return null
-            UpdateInfo(version, url, size, json.optString("body"))
+            val url = apkUrl ?: return UpdateCheckResult.UpToDate
+            if (url.isBlank()) return UpdateCheckResult.UpToDate
+            UpdateCheckResult.Available(UpdateInfo(version, url, size, json.optString("body")))
         } catch (_: Throwable) {
-            null
+            UpdateCheckResult.NoNetwork
         } finally {
             try {
                 conn?.disconnect()

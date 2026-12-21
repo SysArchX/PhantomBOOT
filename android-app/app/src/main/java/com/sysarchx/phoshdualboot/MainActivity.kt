@@ -171,21 +171,33 @@ private fun PhoshApp() {
         if (updateChecking) return
         updateChecking = true
         scope.launch {
-            val info = withContext(Dispatchers.IO) { Updater.check(context) }
-            updateInfo = info
+            val result = withContext(Dispatchers.IO) { Updater.check(context) }
             updateChecked = true
             updateChecking = false
-            if (info != null && openIfFound) {
-                updateDone = null
-                updateProgress = -1
-                showUpdate = true
-            } else if (openIfFound) {
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        context,
-                        if (info == null) "Já está na última versão (ou sem conexão)." else "Atualização disponível: v${info.version}",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
+            when (result) {
+                is UpdateCheckResult.Available -> {
+                    updateInfo = result.info
+                    if (openIfFound) {
+                        updateDone = null
+                        updateProgress = -1
+                        showUpdate = true
+                    }
+                }
+                UpdateCheckResult.UpToDate -> {
+                    updateInfo = null
+                    if (openIfFound) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(context, "Já está na última versão (v$version).", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                UpdateCheckResult.NoNetwork -> {
+                    updateInfo = null
+                    if (openIfFound) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(context, "Sem conexão para verificar atualização.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }
