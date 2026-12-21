@@ -1251,6 +1251,23 @@ fi
             log_inner "watchdog: NetworkManager caiu; reiniciando"
             stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
         fi
+        # Se wlan0 caiu/sumiu, reset do chip MediaTek e reinicio do NM.
+        if ! ip link show "$WLAN_IF" 2>/dev/null | grep -q 'state UP'; then
+            log_inner "watchdog: $WLAN_IF down; resetando chip MediaTek"
+            echo 0 > /dev/wmtWifi 2>/dev/null || true
+            sleep 0.5
+            echo 1 > /dev/wmtWifi 2>/dev/null || true
+            sleep 1
+            rfkill unblock all 2>/dev/null || true
+            rfkill unblock wifi 2>/dev/null || true
+            ip link set "$WLAN_IF" up 2>/dev/null || true
+            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            pkill -x NetworkManager 2>/dev/null || true
+            sleep 1
+            if [ -x /usr/sbin/NetworkManager ]; then
+                stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
+            fi
+        fi
         if [ -x /usr/sbin/wpa_supplicant ] && pgrep -x NetworkManager >/dev/null 2>&1; then
             if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
                 log_inner "watchdog: wpa_supplicant caiu; reiniciando"
@@ -1493,16 +1510,22 @@ log_inner "backlight ajustado para o maximo"
 # CSS para o notch: empurra a barra inteira para baixo do notch central e margem segura nos cantos.
 cat > /etc/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
+phosh-top-panel .clock { margin-left: 150px; }
+phosh-top-panel .center { margin-left: 120px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
+phosh-top-panel .clock { margin-left: 150px; }
+phosh-top-panel .center { margin-left: 120px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
+phosh-top-panel .clock { margin-left: 150px; }
+phosh-top-panel .center { margin-left: 120px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
@@ -1670,6 +1693,18 @@ _start_watchdog() {
     SESSION_WATCHDOG_PID=$!
 }
 # Power watcher movido para o lado Android (outer); evita duplicacao e gargalo de CPU.
+# Agente polkit + gnome-keyring para prompts de autenticacao (Wi-Fi com senha).
+_POLKIT_AGENT="$(find /usr/lib -name 'polkit-*-authentication-agent*' 2>/dev/null | head -1)"
+if [ -n "$_POLKIT_AGENT" ] && [ -x "$_POLKIT_AGENT" ]; then
+    su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; $_POLKIT_AGENT" >/tmp/run-out/polkit-agent.log 2>&1 &
+    log_inner "polkit agent iniciado: $_POLKIT_AGENT"
+else
+    log_inner "aviso: polkit agent nao encontrado (prompts Wi-Fi podem falhar)"
+fi
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; gnome-keyring-daemon --start --components=secrets" >/tmp/run-out/keyring.log 2>&1 || true
+    log_inner "gnome-keyring iniciado"
+fi
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
