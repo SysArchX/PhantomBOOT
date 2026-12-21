@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
@@ -336,53 +337,58 @@ private fun PhoshApp() {
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.Start,
         ) {
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(16.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "PhantomBOOT",
-                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, lineHeight = 40.sp),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalIconButton(onClick = { checkUpdate(true) }, enabled = phase != Phase.LAUNCHING && !importing) {
-                        Icon(Icons.Rounded.Update, contentDescription = "Verificar atualização")
-                    }
-                    FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
+                Column {
+                    Text(
+                        "PhantomBOOT",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(StatusGreen))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "v$version  ·  Ponte VPS ativa",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
+                FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
+                }
             }
-            Spacer(Modifier.height(4.dp))
-            Text("v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-            Text("Ponte remota VPS: ativa", style = MaterialTheme.typography.bodySmall, color = StatusGreen, fontWeight = FontWeight.Bold)
 
-            Spacer(Modifier.height(28.dp))
-            SectionLabel("Status")
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(20.dp))
             StatusCard(status = status, phase = phase)
 
             Spacer(Modifier.height(20.dp))
-
-            SectionLabel("Ambiente Gráfico")
-            Spacer(Modifier.height(10.dp))
+            SectionLabel("Ambiente gráfico")
+            Spacer(Modifier.height(8.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
                     Column {
-                        Text("Phosh", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("GNOME Mobile (Adwaita)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                        Text("Phosh", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+                        Text("GNOME Mobile (Adwaita) · 720p", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -399,49 +405,29 @@ private fun PhoshApp() {
             }
 
             AnimatedVisibility(visible = launchError != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text("Atenção", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(launchError ?: "", color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp, lineHeight = 19.sp)
-                    }
-                }
+                BannerCard(Icons.Rounded.Error, "Atenção", launchError ?: "", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
             }
-
             AnimatedVisibility(visible = updateResultMsg != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    shape = RoundedCornerShape(26.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text("Atualização", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 16.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(updateResultMsg ?: "", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
-                    }
-                }
+                BannerCard(Icons.Rounded.Update, "Atualização", updateResultMsg ?: "", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
             }
 
             AnimatedVisibility(visible = phase == Phase.LAUNCHING) {
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).animateContentSize(),
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
+                    Column(modifier = Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(12.dp))
                             Text("Iniciando sessão…", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp)
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text("A One UI pode ficar preta por alguns instantes enquanto o DRM/KMS é liberado.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
                         if (launchLog.isNotBlank()) {
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
                             Text(
                                 launchLog.takeLast(700),
                                 fontFamily = FontFamily.Monospace,
@@ -457,13 +443,13 @@ private fun PhoshApp() {
             }
 
             SectionLabel("Ações")
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             Button(
                 onClick = { showConfirm = true },
                 enabled = status.ready && phase == Phase.READY && !importing,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -475,26 +461,25 @@ private fun PhoshApp() {
                 Text("Iniciar Sistema", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             ActionCard(Icons.Rounded.SdStorage, "Configurar / Importar", "Selecionar imagem .img ou .img.zst", phase == Phase.READY && !importing) {
                 picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             ActionCard(Icons.Rounded.Visibility, "Ver log", "Diagnóstico completo do boot", phase != Phase.LAUNCHING) {
                 scope.launch {
                     logText = withContext(Dispatchers.IO) { RootManager.collectReport() }
                     showLog = true
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             ActionCard(Icons.Rounded.Refresh, "Reinstalar scripts", "Atualiza scripts e binários no dispositivo", phase != Phase.LAUNCHING && !importing) {
                 refresh(true)
             }
 
-
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
             EmergencyHint()
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
         }
 
         if (showConfirm) {
@@ -827,6 +812,31 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun BannerCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    text: String,
+    color: Color,
+    contentColor: Color,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = color,
+    ) {
+        Row(modifier = Modifier.padding(18.dp), verticalAlignment = Alignment.Top) {
+            Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(title, fontWeight = FontWeight.SemiBold, color = contentColor, fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(text, color = contentColor, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
@@ -836,15 +846,20 @@ private fun ActionCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         onClick = onClick,
         enabled = enabled,
     ) {
-        Row(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(16.dp))
+        Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
@@ -858,7 +873,7 @@ private fun ActionCard(
 private fun StatusCard(status: DeviceStatus, phase: Phase) {
     Surface(
         modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
