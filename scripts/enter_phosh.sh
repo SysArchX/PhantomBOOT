@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.2.0
+# SCRIPT_VERSION=2.2.1
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1253,6 +1253,34 @@ cat > /etc/NetworkManager/conf.d/99-mediatek-fix.conf <<NMFIX
 wifi.scan-rand-mac-address=no
 wifi.cloned-mac-address=preserve
 NMFIX
+
+# Pre-configura a rede "Joao" para conexao automatica.
+mkdir -p /etc/NetworkManager/system-connections 2>/dev/null || true
+cat > /etc/NetworkManager/system-connections/Joao.nmconnection <<NMCONN
+[connection]
+id=Joao
+uuid=12345678-1234-1234-1234-123456789abc
+type=wifi
+autoconnect=true
+interface-name=$WLAN_IF
+
+[wifi]
+mode=infrastructure
+ssid=João
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=jl123456
+
+[ipv4]
+method=auto
+
+[ipv6]
+addr-gen-mode=default
+method=auto
+NMCONN
+chmod 600 /etc/NetworkManager/system-connections/Joao.nmconnection 2>/dev/null || true
+log_inner "rede Wi-Fi pre-configurada: Joao (autoconnect)"
 # Preserva perfis salvos; remove apenas perfis com interface errada.
 for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
     [ -e "$_nc" ] || continue
@@ -1285,6 +1313,9 @@ if [ -x /usr/sbin/NetworkManager ]; then
         sleep 2
         log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
         log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
+        # Ativa a conexao pre-configurada "Joao" (autoconnect).
+        nmcli connection up Joao ifname "$WLAN_IF" 2>/dev/null || nmcli connection up Joao 2>/dev/null || true
+        log_inner "nmcli connection up Joao: $(nmcli connection show --active 2>&1 | grep -i Joao | tr '\n' ' ')"
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
             log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
