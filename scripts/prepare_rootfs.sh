@@ -156,6 +156,8 @@ apt-get install -y --no-install-recommends \
     wpasupplicant \
     policykit-1 \
     polkitd \
+    elogind \
+    libpam-elogind \
     gnome-keyring \
     libpam-gnome-keyring \
     rfkill \
@@ -180,7 +182,7 @@ if ! getent passwd user >/dev/null; then
     echo "[chroot] usuario user criado com UID/GID 1000"
 fi
 
-usermod -aG video,input,render,audio user
+usermod -aG video,input,render,audio,netdev user
 
 echo "[chroot] grupos do usuario:"
 id user
