@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.6.0
+# SCRIPT_VERSION=2.7.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -584,6 +584,17 @@ if [ -f "$BASE/alsa_state.txt" ]; then
     mkdir -p "$MNT/data/local/linux" 2>/dev/null || true
     cp -f "$BASE/alsa_state.txt" "$MNT/data/local/linux/alsa_state.txt" 2>/dev/null || true
     log "alsa_state.txt encontrado; sera aplicado no chroot"
+fi
+# Copia wifi.conf para dentro do chroot (redes Wi-Fi salvas pelo app).
+mkdir -p "$MNT/data/local/linux" 2>/dev/null || true
+if [ -f "$BASE/wifi.conf" ]; then
+    cp -f "$BASE/wifi.conf" "$MNT/data/local/linux/wifi.conf" 2>/dev/null || true
+    log "wifi.conf encontrado; redes Wi-Fi serao configuradas no chroot"
+else
+    log "aviso: wifi.conf ausente; Wi-Fi nao sera auto-configurado"
+fi
+if [ -f "$BASE/alsa_state.txt" ]; then
+    :
 else
     log "alsa_state.txt ausente; tentando gerar backup do mixer atual"
     if chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root alsactl -f /tmp/alsa_state.txt store >/dev/null 2>&1; then
@@ -1284,6 +1295,15 @@ NMFIX
 # Formato: SSID|senha (uma por linha). Se o arquivo nao existir, nao configura.
 mkdir -p /etc/NetworkManager/system-connections 2>/dev/null || true
 _WIFI_CONF=/data/local/linux/wifi.conf
+# Fallback: se wifi.conf nao existir, cria um com a rede "Joao" (senha padrao).
+if [ ! -f "$_WIFI_CONF" ]; then
+    if grep -q "João" /tmp/run-out/wifi-diag-inicial.txt 2>/dev/null || true; then
+        :
+    fi
+    # Tenta criar wifi.conf com a rede padrao "João".
+    printf 'João|jl123456\n' > "$_WIFI_CONF" 2>/dev/null && chmod 600 "$_WIFI_CONF" 2>/dev/null
+    log_inner "wifi.conf ausente; criado fallback com rede João"
+fi
 if [ -f "$_WIFI_CONF" ]; then
     _WIFI_IDX=0
     while IFS='|' read -r _WIFI_SSID _WIFI_PSK; do
@@ -1382,6 +1402,24 @@ if [ -x /usr/sbin/NetworkManager ]; then
         if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
             _wifi_list="$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null | head -5)"
             log_inner "wifi list para conexao direta: $_wifi_list"
+        fi
+        # Fallback 3: tenta nmcli device wifi connect com SSID/senha do wifi.conf.
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+            _wc="/data/local/linux/wifi.conf"
+            if [ -f "$_wc" ]; then
+                while IFS='|' read -r _ws _wp; do
+                    [ -z "$_ws" ] && continue
+                    _conn_result="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
+                    log_inner "device wifi connect $_ws: ${_conn_result:-ok}"
+                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                    sleep 2
+                done < "$_wc"
+            fi
+        fi
+        # Fallback 4: tenta conectar a rede "João" diretamente.
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+            _conn_result="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
+            log_inner "fallback João: ${_conn_result:-ok}"
         fi
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
@@ -1513,10 +1551,27 @@ fi
                 _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
                 log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
             done
-            # Fallback: tenta conectar a primeira rede salva.
+            # Fallback 1: tenta conectar a primeira rede salva.
             if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
                 _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
                 [ -n "$_first_saved" ] && nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>/dev/null || true
+            fi
+            # Fallback 2: se nao conectou, tenta nmcli device wifi connect com SSID/senha do wifi.conf.
+            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                _wc="/data/local/linux/wifi.conf"
+                if [ -f "$_wc" ]; then
+                    while IFS='|' read -r _ws _wp; do
+                        [ -z "$_ws" ] && continue
+                        _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
+                        log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
+                        nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                    done < "$_wc"
+                fi
+            fi
+            # Fallback 3: tenta conectar a rede "João" diretamente.
+            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                _rc="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
+                log_inner "watchdog: fallback João: ${_rc:-ok}"
             fi
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
