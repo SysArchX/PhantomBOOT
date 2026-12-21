@@ -871,6 +871,9 @@ mkdir -p /etc/udev/rules.d /run/udev
 cat > /etc/udev/rules.d/99-android-input.rules <<'EOF_UD'
 SUBSYSTEM=="input", KERNEL=="event*", GROUP="1004", MODE="0660"
 EOF_UD
+cat > /etc/udev/rules.d/99-android-sound.rules <<'EOF_SD'
+SUBSYSTEM=="sound", GROUP="1005", MODE="0660"
+EOF_SD
 UDEVD_BIN="$(command -v systemd-udevd 2>/dev/null || true)"
 if [ -z "$UDEVD_BIN" ]; then
     UDEVD_BIN="$(ls /lib/systemd/systemd-udevd /usr/lib/systemd/systemd-udevd 2>/dev/null | head -1)"
@@ -886,7 +889,22 @@ if [ -n "$UDEVD_BIN" ]; then
         udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
         udevadm settle --timeout=4 >/dev/null 2>&1 || true
     fi
-    log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l)"
+    # O udevd do chroot nao recebe uevents antigos do kernel. Anuncia os
+    # dispositivos de som e rede escrevendo "change" em seus uevent, para o
+    # PipeWire ver a placa (SOUND_INITIALIZED) e o NetworkManager tirar a
+    # wlan0 do estado unmanaged (PLATFORM_INIT).
+    for _ue in /sys/class/sound/card* /sys/class/sound/controlC* /sys/class/net/*; do
+        [ -e "$_ue/uevent" ] || continue
+        echo change > "$_ue/uevent" 2>/dev/null || true
+    done
+    _uu=0
+    while [ "$_uu" -lt 20 ]; do
+        [ -s /run/udev/data/+sound:card0 ] && break
+        sleep 0.1
+        _uu=$((_uu + 1))
+    done
+    log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l) sound_db=$( [ -s /run/udev/data/+sound:card0 ] && echo ok || echo ausente )"
+    if [ -s /var/log/udevd.log ]; then
     if [ -s /var/log/udevd.log ]; then
         tail -5 /var/log/udevd.log 2>/dev/null | while IFS= read -r _l; do log_inner "udevd.log: $_l"; done
     fi
@@ -1080,7 +1098,7 @@ NMCONF
 # Remove conexoes anteriores para evitar perfis com interface errada.
 rm -f /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
 if [ -x /usr/sbin/NetworkManager ]; then
-    /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
+    stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
         sleep 3
@@ -1093,7 +1111,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
         nmcli device wifi rescan 2>/dev/null || true
         sleep 2
         nmcli device wifi rescan 2>/dev/null || true
-        log_inner "nmcli device $WLAN_IF: $(nmcli -f GENERAL.STATE,DEVICE device show "$WLAN_IF" 2>&1 | tr '\n' ' ')"
+        log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -E 'GENERAL.STATE|GENERAL.CONNECTION|IP4.ADDRESS' | tr '\n' ' ')"
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
@@ -1660,14 +1678,35 @@ for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -w "$_g" ] && echo performance > "$_g" 2>/dev/null || true
 done
 log "governor performance aplicado em todos os nucleos"
+
+# Libera os nucleos Cortex-A76 (cpu6,7) para o Phosh: a sessao e lancada pelo app
+# em um cgroup restrito (cpu0,1). Move este processo para um cgroup com todos
+# os nucleos e restringe o framework Android aos nucleos 0-5.
+for _cg in /dev/cpuset/top-app /dev/cpuset/foreground /sys/fs/cgroup/cpuset/top-app /sys/fs/cgroup/cpuset/foreground; do
+    if [ -w "$_cg/cgroup.procs" ] 2>/dev/null; then
+        if echo $$ > "$_cg/cgroup.procs" 2>/dev/null; then
+            log "sessao movida para $_cg (cpus=$(cat "$_cg/cpuset.cpus" 2>/dev/null))"
+            break
+        fi
+    fi
+done
+for _ap in $(pidof zygote zygote64 system_server 2>/dev/null); do
+    taskset -ap 3f "$_ap" >/dev/null 2>&1 || true
+done
+log "framework Android restrito aos nucleos 0-5 (mask 3f)"
 _CPU_WATCHER_PID=""
 # Watcher de afinidade: aplica taskset -pc 6,7 e renice -15 no compositor
 # (phoc) quando ele aparecer. Polling rapido (1s) para nao perder a janela.
 (
+    _aff_applied=""
     while :; do
         for _pid in $(pidof phoc 2>/dev/null); do
-            taskset -pc 6,7 "$_pid" >/dev/null 2>&1 || true
-            renice -n -15 -p "$_pid" >/dev/null 2>&1 || true
+            case " $_aff_applied " in *" $_pid "*) continue ;; esac
+            if taskset -ap c0 "$_pid" >> "$RUN_DIR/cpu-affinity.log" 2>&1; then
+                renice -n -15 -p "$_pid" >> "$RUN_DIR/cpu-affinity.log" 2>&1 || true
+                _aff_applied="$_aff_applied $_pid"
+                log "afinidade aplicada: phoc pid=$_pid mask=c0 nice=-15"
+            fi
         done
         sleep 1
     done

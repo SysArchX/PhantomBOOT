@@ -185,4 +185,4 @@ e recompilar o APK com `./build_apk.sh` (os scripts entram como assets). Testes 
 - Antes de parar serviços Android, fazer toda validação possível.
 - Sempre testar a sintaxe (`bash -n`) e recompilar o APK para atualizar os assets.
 - Comandos no aparelho são executados como root (KernelSU); o app instala os scripts com `chown 0:0`.
-- v1.1.57: phoc.ini gravado em `/etc/phosh/phoc.ini` (caminho real usado pelo phosh-session; antes ficava em `~/.config` e a resolução não era aplicada), `/tmp/run-out` gravável pelo user (PipeWire/WirePlumber agora iniciam), Wi-Fi desligado pelo framework (`svc wifi disable`) antes de parar HALs, NetworkManager.conf sem `ifupdown/managed=false`, `alsa-utils` instalado quando ausente (aplay/amixer/alsactl/alsaucm).
+- v1.1.58: phoc.ini gravado em `/etc/phosh/phoc.ini` (caminho real usado pelo phosh-session; antes ficava em `~/.config` e a resolução não era aplicada), `/tmp/run-out` gravável pelo user (PipeWire/WirePlumber agora iniciam), Wi-Fi desligado pelo framework (`svc wifi disable`) antes de parar HALs, NetworkManager.conf sem `ifupdown/managed=false`, `alsa-utils` instalado quando ausente (aplay/amixer/alsactl/alsaucm).
