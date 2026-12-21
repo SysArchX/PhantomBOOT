@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.7.0
+# SCRIPT_VERSION=2.8.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -625,6 +625,11 @@ log "liberando wlan0 do Android (supplicant + HALs de Wi-Fi)"
 if command -v svc >/dev/null 2>&1; then svc wifi disable 2>/dev/null || true; fi
 if command -v cmd >/dev/null 2>&1; then cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true; fi
 settings put global wifi_on 0 2>/dev/null || true
+# Desativa Wi-Fi no nível do settings (persistente).
+settings put global airplane_mode_on 0 2>/dev/null || true
+settings put global wifi_scan_always_enabled 0 2>/dev/null || true
+# Mata o WifiService do system_server (best-effort).
+pkill -f 'com.android.server.wifi' 2>/dev/null || true
 sleep 1
 stop wpa_supplicant 2>/dev/null || true
 stop vendor.wpa_supplicant 2>/dev/null || true
@@ -1501,12 +1506,14 @@ fi
 # IMPORTANTE: NAO resetar o chip MediaTek aqui. O reset anterior (echo 0/1 em
 # /dev/wmtWifi) disparava falsamente (NO-CARRIER e normal quando desconectado)
 # e matava o Wi-Fi de vez. Apenas recuperacao suave.
+# v2.8.0: intervalo aumentado para 15s; reconexão apenas se desconectado > 30s.
 (
     # Espera a inicializacao terminar antes de agir (evita falso positivo).
-    sleep 20
+    sleep 30
     _wmt_counter=0
+    _disconnected_since=0
     while true; do
-        sleep 5
+        sleep 15
         # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
         if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
             log_inner "watchdog: $WLAN_IF ausente em /sys/class/net (sem reset de chip)"
@@ -1535,44 +1542,48 @@ fi
         # NAO resetar o chip (wmtWifi) - isso mata o Wi-Fi.
         ip link set "$WLAN_IF" up 2>/dev/null || true
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
-        # Tenta reconectar se nao estiver conectado.
+        # Tenta reconectar se nao estiver conectado por mais de 30s.
         if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-            log_inner "watchdog: Wi-Fi desconectado; tentando reconectar"
-            rfkill unblock all 2>/dev/null || true
-            rfkill unblock wifi 2>/dev/null || true
-            ip link set "$WLAN_IF" up 2>/dev/null || true
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
-            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-            nmcli networking on 2>/dev/null || true
-            nmcli radio wifi on 2>/dev/null || true
-            nmcli device wifi rescan 2>/dev/null || true
-            sleep 3
-            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
-                log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
-            done
-            # Fallback 1: tenta conectar a primeira rede salva.
-            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-                _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
-                [ -n "$_first_saved" ] && nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>/dev/null || true
+            if [ "$_disconnected_since" = "0" ]; then
+                _disconnected_since="$(date +%s 2>/dev/null || echo 0)"
             fi
-            # Fallback 2: se nao conectou, tenta nmcli device wifi connect com SSID/senha do wifi.conf.
-            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-                _wc="/data/local/linux/wifi.conf"
-                if [ -f "$_wc" ]; then
-                    while IFS='|' read -r _ws _wp; do
-                        [ -z "$_ws" ] && continue
-                        _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
-                        log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
-                        nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
-                    done < "$_wc"
+            _now="$(date +%s 2>/dev/null || echo 0)"
+            _elapsed=$(( _now - _disconnected_since ))
+            if [ "$_elapsed" -ge 30 ]; then
+                log_inner "watchdog: Wi-Fi desconectado ha ${_elapsed}s; tentando reconectar"
+                rfkill unblock all 2>/dev/null || true
+                rfkill unblock wifi 2>/dev/null || true
+                ip link set "$WLAN_IF" up 2>/dev/null || true
+                iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+                nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+                nmcli networking on 2>/dev/null || true
+                nmcli radio wifi on 2>/dev/null || true
+                # Tenta conectar aos perfis salvos (sem rescan).
+                for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                    _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
+                    log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
+                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                done
+                # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf.
+                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                    _wc="/data/local/linux/wifi.conf"
+                    if [ -f "$_wc" ]; then
+                        while IFS='|' read -r _ws _wp; do
+                            [ -z "$_ws" ] && continue
+                            _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
+                            log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
+                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                        done < "$_wc"
+                    fi
+                fi
+                # Fallback: tenta conectar a rede "João" diretamente.
+                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                    _rc="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
+                    log_inner "watchdog: fallback João: ${_rc:-ok}"
                 fi
             fi
-            # Fallback 3: tenta conectar a rede "João" diretamente.
-            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-                _rc="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
-                log_inner "watchdog: fallback João: ${_rc:-ok}"
-            fi
+        else
+            _disconnected_since=0
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
@@ -1581,28 +1592,24 @@ fi
         done
         rfkill unblock wifi 2>/dev/null || true
         # Mata processos Android de Wi-Fi que possam ter reiniciado (zygote).
-        # Apenas a cada 30s para evitar instabilidade.
-        if [ "$((_wmt_counter % 6))" = "0" ]; then
-            for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
-                if pgrep -x "$_awsvc" >/dev/null 2>&1; then
-                    pkill -9 -x "$_awsvc" 2>/dev/null || true
-                    log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
-                fi
-            done
-        fi
-        # Re-trigger wmtWifi a cada ciclo (mantem Connsys ativo).
-        # Apenas uma vez a cada 30s, nao a cada 5s.
+        # A cada ciclo (15s) para garantir que o Android nao interfira.
+        for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
+            if pgrep -x "$_awsvc" >/dev/null 2>&1; then
+                pkill -9 -x "$_awsvc" 2>/dev/null || true
+                log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
+            fi
+        done
+        # Re-trigger wmtWifi a cada 30s (mantem Connsys ativo).
         _wmt_counter=$((_wmt_counter + 1))
-        if [ "$((_wmt_counter % 6))" = "0" ] && [ -e /dev/wmtWifi ]; then
+        if [ "$((_wmt_counter % 2))" = "0" ] && [ -e /dev/wmtWifi ]; then
             echo 1 > /dev/wmtWifi 2>/dev/null || true
         fi
     done
 ) &
 # Keepalive rapido de Wi-Fi: roda a cada 5s para manter a interface ativa.
 # NAO escreve em /dev/wmtWifi aqui (pode causar reset do chip).
-# NAO mata processos Android aqui (muito agressivo, causa instabilidade).
 (
-    sleep 15
+    sleep 10
     while true; do
         # Interface up.
         ip link set "$WLAN_IF" up 2>/dev/null || true
@@ -1616,7 +1623,37 @@ fi
         sleep 5
     done
 ) &
-log_inner "keepalive Wi-Fi rapido iniciado (3s)"
+# Guard dedicado: mata processos Android de Wi-Fi a cada 5s para evitar
+# que o Android interfira com a interface wlan0.
+(
+    sleep 10
+    while true; do
+        for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
+            if pgrep -x "$_awsvc" >/dev/null 2>&1; then
+                pkill -9 -x "$_awsvc" 2>/dev/null || true
+            fi
+        done
+        sleep 5
+    done
+) &
+# Diagnostico periodico de Wi-Fi a cada 60s (salvo em wifi-diag-periodic.txt).
+(
+    sleep 60
+    while true; do
+        {
+            echo "===== WIFI DIAG PERIODICO ($(date)) ====="
+            echo "--- ip link ---"; ip link show "$WLAN_IF" 2>&1
+            echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>&1
+            echo "--- nmcli device status ---"; nmcli device status 2>&1
+            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|reason'
+            echo "--- processos Android Wi-Fi ---"; for _p in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl wpa_supplicant; do pgrep -x "$_p" >/dev/null 2>&1 && echo "$_p: RODANDO" || echo "$_p: morto"; done
+            echo "--- dmesg wlan/mtk (tail) ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt' | tail -5
+            echo "--- fim ---"
+        } > /tmp/run-out/wifi-diag-periodic.txt 2>&1
+        sleep 60
+    done
+) &
+log_inner "keepalive Wi-Fi e guard de processos Android iniciados"
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
