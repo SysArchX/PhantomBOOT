@@ -34,6 +34,7 @@ object RootManager {
     const val RUN_DIR = "$BASE_DIR/run"
     const val LOG_PATH = "$BASE_DIR/boot.log"
     const val SELECTED_DE_PATH = "$BASE_DIR/selected_de.conf"
+    const val WIFI_CONFIG_PATH = "$BASE_DIR/wifi.conf"
 
     private const val DEVICE_SCRIPTS_MARKER = "PHOSHDUALBOOT_SCRIPTS_OK"
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
@@ -111,6 +112,119 @@ object RootManager {
             scriptVersion = installedScriptVersion,
             error = error,
         )
+    }
+
+    fun saveWifiNetwork(ssid: String, password: String): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido.")
+        val line = "$ssid|$password"
+        val cmd = "printf '%s\\n' ${q(line)} >> ${q(WIFI_CONFIG_PATH)} && chmod 0600 ${q(WIFI_CONFIG_PATH)} && echo WIFI_OK"
+        val result = Shell.cmd(cmd).exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("WIFI_OK")) {
+            Pair(true, "Rede salva.")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao salvar rede." })
+        }
+    }
+
+    fun clearWifiNetworks(): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido.")
+        val result = Shell.cmd("rm -f ${q(WIFI_CONFIG_PATH)} && echo WIFI_CLEARED").exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("WIFI_CLEARED")) {
+            Pair(true, "Redes limpas.")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao limpar redes." })
+        }
+    }
+
+    fun readWifiNetworks(): List<Pair<String, String>> {
+        return try {
+            val out = Shell.cmd("cat ${q(WIFI_CONFIG_PATH)} 2>/dev/null || true").exec().getOut()
+            out.mapNotNull { line ->
+                val parts = line.split("|", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank()) {
+                    Pair(parts[0].trim(), parts[1])
+                } else null
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** Importa redes Wi-Fi salvas no Android (via root). */
+    fun importAndroidWifiNetworks(): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido.")
+        // Tenta ler o WifiConfigStore.xml (Android 10+)
+        val xmlPaths = listOf(
+            "/data/misc/apexdata/com.android.wifi/WifiConfigStore.xml",
+            "/data/misc/wifi/WifiConfigStore.xml",
+        )
+        var found = false
+        val networks = mutableListOf<Pair<String, String>>()
+        for (xmlPath in xmlPaths) {
+            val exists = Shell.cmd("[ -f ${q(xmlPath)} ] && echo yes").exec().getOut().any { it.trim() == "yes" }
+            if (!exists) continue
+            // Extrai SSID e PSK do XML usando grep/sed
+            val content = Shell.cmd("cat ${q(xmlPath)} 2>/dev/null || true").exec().getOut().joinToString("\n")
+            // Parse simples: procura por <string name="SSID"> e <string name="PreSharedKey">
+            // Formato do WifiConfigStore.xml: <WifiConfiguration> com <string name="SSID">&quot;nome&quot;</string>
+            val ssidRegex = Regex("""<string name="SSID">&quot;([^&]+)&quot;</string>""")
+            val pskRegex = Regex("""<string name="PreSharedKey">&quot;([^&]+)&quot;</string>""")
+            val ssids = ssidRegex.findAll(content).map { it.groupValues[1] }.toList()
+            val psks = pskRegex.findAll(content).map { it.groupValues[1] }.toList()
+            for (i in ssids.indices) {
+                val ssid = ssids[i]
+                val psk = psks.getOrElse(i) { "" }
+                if (ssid.isNotBlank()) {
+                    networks.add(Pair(ssid, psk))
+                    found = true
+                }
+            }
+            if (found) break
+        }
+        // Fallback: wpa_supplicant.conf
+        if (!found) {
+            val wpaPaths = listOf(
+                "/data/misc/wifi/wpa_supplicant.conf",
+                "/data/misc/wifi/sockets/wpa_supplicant.conf",
+            )
+            for (wpaPath in wpaPaths) {
+                val exists = Shell.cmd("[ -f ${q(wpaPath)} ] && echo yes").exec().getOut().any { it.trim() == "yes" }
+                if (!exists) continue
+                val content = Shell.cmd("cat ${q(wpaPath)} 2>/dev/null || true").exec().getOut().joinToString("\n")
+                // Parse network blocks
+                val networkBlocks = Regex("""network=\{[^}]*\}""", RegexOption.DOT_MATCHES_ALL).findAll(content)
+                for (block in networkBlocks) {
+                    val text = block.value
+                    val ssidMatch = Regex("""ssid="([^"]*)""").find(text)
+                    val pskMatch = Regex("""psk="([^"]*)""").find(text)
+                    val ssid = ssidMatch?.groupValues?.get(1) ?: ""
+                    val psk = pskMatch?.groupValues?.get(1) ?: ""
+                    if (ssid.isNotBlank()) {
+                        networks.add(Pair(ssid, psk))
+                        found = true
+                    }
+                }
+                if (found) break
+            }
+        }
+        if (!found || networks.isEmpty()) {
+            return Pair(false, "Nenhuma rede Wi-Fi salva encontrada no Android.")
+        }
+        // Escreve as redes no wifi.conf
+        val builder = StringBuilder()
+        for ((ssid, psk) in networks) {
+            builder.append("$ssid|$psk\n")
+        }
+        val cmd = "printf '%s' ${q(builder.toString())} > ${q(WIFI_CONFIG_PATH)} && chmod 0600 ${q(WIFI_CONFIG_PATH)} && echo WIFI_IMPORTED"
+        val result = Shell.cmd(cmd).exec()
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("WIFI_IMPORTED")) {
+            Pair(true, "${networks.size} rede(s) importada(s).")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao salvar redes importadas." })
+        }
     }
 
     fun readInstalledScriptVersion(): String? {

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -139,6 +141,11 @@ private fun PhoshApp() {
     var installPkgProgress by remember { mutableStateOf(-1f) }
     var installPkgError by remember { mutableStateOf<String?>(null) }
     var showImport by remember { mutableStateOf(false) }
+    var showWifi by remember { mutableStateOf(false) }
+    var wifiSsid by remember { mutableStateOf("") }
+    var wifiPassword by remember { mutableStateOf("") }
+    var wifiMsg by remember { mutableStateOf<String?>(null) }
+    var wifiImporting by remember { mutableStateOf(false) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf<String?>(null) }
     var selectedSize by remember { mutableStateOf<Long?>(null) }
@@ -446,6 +453,12 @@ private fun PhoshApp() {
 
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BottomAction(Icons.Rounded.Wifi, "Wi-Fi", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
+                    wifiSsid = ""
+                    wifiPassword = ""
+                    wifiMsg = null
+                    showWifi = true
+                }
                 BottomAction(Icons.Rounded.SdStorage, "Importar", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
                     picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
                 }
@@ -625,6 +638,54 @@ private fun PhoshApp() {
                 },
                 dismissButton = {
                     if (!updateBusy) TextButton(onClick = { showUpdate = false }) { Text("Depois") }
+                },
+            )
+        }
+
+        if (showWifi) {
+            WifiDialog(
+                ssid = wifiSsid,
+                onSsidChange = { wifiSsid = it },
+                password = wifiPassword,
+                onPasswordChange = { wifiPassword = it },
+                importing = wifiImporting,
+                message = wifiMsg,
+                onSave = {
+                    scope.launch {
+                        val (ok, msg) = withContext(Dispatchers.IO) {
+                            RootManager.saveWifiNetwork(wifiSsid.trim(), wifiPassword)
+                        }
+                        wifiMsg = if (ok) "Rede salva: ${wifiSsid.trim()}" else msg
+                        if (ok) {
+                            wifiSsid = ""
+                            wifiPassword = ""
+                        }
+                    }
+                },
+                onImport = {
+                    wifiImporting = true
+                    wifiMsg = null
+                    scope.launch {
+                        val (ok, msg) = withContext(Dispatchers.IO) {
+                            RootManager.importAndroidWifiNetworks()
+                        }
+                        wifiImporting = false
+                        wifiMsg = if (ok) msg else msg
+                    }
+                },
+                onClear = {
+                    scope.launch {
+                        val (ok, msg) = withContext(Dispatchers.IO) {
+                            RootManager.clearWifiNetworks()
+                        }
+                        wifiMsg = if (ok) "Redes limpas." else msg
+                    }
+                },
+                onDismiss = {
+                    if (!wifiImporting) {
+                        showWifi = false
+                        wifiMsg = null
+                    }
                 },
             )
         }
@@ -1018,6 +1079,86 @@ private fun EnvCard(title: String, subtitle: String, selected: Boolean, modifier
     }
 }
 
+
+@Composable
+private fun WifiDialog(
+    ssid: String,
+    onSsidChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    importing: Boolean,
+    message: String?,
+    onSave: () -> Unit,
+    onImport: () -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("Redes Wi-Fi", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column {
+                Text(
+                    "Adicione uma rede Wi-Fi para o Phosh conectar automaticamente. Ou importe as redes salvas no Android.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = ssid,
+                    onValueChange = onSsidChange,
+                    label = { Text("Nome da rede (SSID)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = onPasswordChange,
+                    label = { Text("Senha") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = onSave,
+                    enabled = !importing && ssid.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Salvar rede")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onImport,
+                    enabled = !importing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(if (importing) "Importando…" else "Importar redes do Android")
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onClear,
+                    enabled = !importing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Limpar redes salvas")
+                }
+                message?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } },
+        dismissButton = { },
+    )
+}
 
 @Composable
 private fun ImportDialog(

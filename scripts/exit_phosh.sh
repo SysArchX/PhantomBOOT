@@ -4,7 +4,7 @@
 # o controle para a One UI (hwcomposer -> surfaceflinger -> zygote).
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.2.2
+# SCRIPT_VERSION=2.3.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/exit_phosh.sh [motivo]
 # Pode ser chamado pelo enter_phosh.sh, pelo panic_button.sh ou manualmente
