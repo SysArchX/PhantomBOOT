@@ -12,8 +12,8 @@ android {
         applicationId = "com.sysarchx.phoshdualboot"
         minSdk = 28
         targetSdk = 35
-        versionCode = 70
-        versionName = "1.1.58"
+        versionCode = 71
+        versionName = "1.1.59"
     }
 
     buildTypes {
