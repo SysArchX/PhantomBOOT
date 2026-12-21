@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.2.1
+# SCRIPT_VERSION=2.2.2
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1393,6 +1393,14 @@ fi
             if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
                 log_inner "watchdog: wpa_supplicant caiu; reiniciando"
                 /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >>/tmp/run-out/wpa.log 2>&1 &
+            fi
+        fi
+        # Reconexao automatica: se nao estiver conectado, tenta reconectar.
+        if pgrep -x NetworkManager >/dev/null 2>&1; then
+            _conn_state="$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep "^$WLAN_IF:" | cut -d: -f2)"
+            if [ -n "$_conn_state" ] && [ "$_conn_state" != "connected" ]; then
+                log_inner "watchdog: Wi-Fi desconectado (state=$_conn_state); tentando reconectar a Joao"
+                nmcli connection up Joao 2>/dev/null || true
             fi
         fi
         # Manutencao suave: interface up, power_save off, runtime PM on.
