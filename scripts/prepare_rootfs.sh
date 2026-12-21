@@ -154,6 +154,10 @@ apt-get install -y --no-install-recommends \
     network-manager \
     isc-dhcp-client \
     wpasupplicant \
+    policykit-1 \
+    polkitd \
+    gnome-keyring \
+    libpam-gnome-keyring \
     rfkill \
     iproute2 \
     firmware-mediatek \
