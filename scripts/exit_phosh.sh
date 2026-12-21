@@ -246,11 +246,11 @@ for _p in /proc/[0-9]*; do
 done
 kill_chroot_processes
 # Garante encerramento dos processos principais da sessao (SIGKILL se preciso).
-for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse python3; do
+for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse; do
     pkill -TERM -x "$_name" 2>/dev/null || true
 done
 sleep 1
-for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse python3; do
+for _name in phosh-session phoc seatd wireplumber pipewire pipewire-pulse; do
     pkill -KILL -x "$_name" 2>/dev/null || true
 done
 kill_fd_holders

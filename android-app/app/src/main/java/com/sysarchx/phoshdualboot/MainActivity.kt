@@ -370,10 +370,20 @@ private fun PhoshApp() {
 
             SectionLabel("// AMBIENTE GRAFICO")
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                EnvCard("SxMo", "Ultraleve", selectedEnv == "sxmo", Modifier.weight(1f)) { selectedEnv = "sxmo" }
-                EnvCard("Phosh", "GNOME Mobile", selectedEnv == "phosh", Modifier.weight(1f)) { selectedEnv = "phosh" }
-                EnvCard("Plasma", "KDE Mobile", selectedEnv == "plasma", Modifier.weight(1f)) { selectedEnv = "plasma" }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+            ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Phosh", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("GNOME Mobile (Adwaita)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                    }
+                }
             }
 
             Spacer(Modifier.height(20.dp))

@@ -15,13 +15,9 @@ export PATH
 IMG="${PHOSH_IMG:-/data/local/linux/debian-phosh.img}"
 BASE="${PHOSH_BASE:-/data/local/linux}"
 MNT="${PHOSH_MNT:-$BASE/mnt}"
-# Ambiente grafico escolhido no app (sxmo, phosh ou plasma)
-SELECTED_DE="$(cat "$BASE/selected_de.conf" 2>/dev/null | tr -d '[:space:]')"
-case "$SELECTED_DE" in
-    sxmo|phosh|plasma) ;;
-    *) SELECTED_DE="phosh" ;;
-esac
-log "ambiente grafico selecionado: $SELECTED_DE"
+# Foco exclusivo em Phosh (GNOME Mobile / Adwaita).
+SELECTED_DE="phosh"
+log "ambiente grafico selecionado: $SELECTED_DE (Phosh-only)"
 RUN_DIR="$BASE/run"
 LOCK_DIR="$BASE/.phoshdualboot.lock"
 
@@ -698,18 +694,7 @@ fi
 # ---------------------------------------------------------------------------
 # Sessao grafica: namespace de PID + chroot + seatd + dbus + phosh-session
 # ---------------------------------------------------------------------------
-# Plasma: instala o mini logind (fake-logind.py) no chroot se necessario.
-if [ "${SELECTED_DE:-phosh}" = "plasma" ]; then
-    if [ -f "$BASE/scripts/fake-logind.py" ]; then
-        mkdir -p "$MNT/usr/local/bin" 2>/dev/null || true
-        cp -f "$BASE/scripts/fake-logind.py" "$MNT/usr/local/bin/fake-logind.py" 2>/dev/null || true
-        chmod 0755 "$MNT/usr/local/bin/fake-logind.py" 2>/dev/null || true
-        log "fake-logind.py copiado para o chroot"
-    elif [ ! -x "$MNT/usr/local/bin/fake-logind.py" ]; then
-        log "aviso: fake-logind.py ausente no host e no chroot"
-    fi
-fi
-
+# Foco exclusivo em Phosh: sem fake-logind (KDE/Plasma removido).
 log "iniciando sessao Phosh (WLR_BACKENDS=drm,libinput, WLR_DRM_DEVICES=/dev/dri/card0)"
 
 # Sinal de vida durante a troca (evita "tela preta misteriosa")
@@ -770,8 +755,7 @@ send_report() {
         tail -20 /var/log/udevd.log 2>/dev/null
         echo "---- seatd.log ----"
         tail -120 /var/log/seatd.log 2>/dev/null
-        echo "---- fake-logind.log ----"
-        tail -120 /var/log/fake-logind.log 2>/dev/null
+        echo "---- (fake-logind removido: Phosh-only) ----"
         echo "---- phosh-session.log ----"
         tail -200 /var/log/phosh-session.log 2>/dev/null
         for _f in /var/log/phosh-session.*.log /var/log/phoc*.log; do
@@ -1021,36 +1005,7 @@ else
     fi
 fi
 
-# Plasma (KDE): inicia o mini logind (fake-logind.py) para fornecer sessao
-# org.freedesktop.login1 ao KWin, que exige logind para abrir /dev/dri/card0.
-# Sem systemd como PID 1 no Android, o logind real nao cria sessoes; o fake
-# logind simula GetSession/TakeDevice e retorna um fd valido.
-if [ "${PHOSH_SELECTED_DE:-phosh}" = "plasma" ]; then
-    if [ -x /usr/local/bin/fake-logind.py ]; then
-        if command -v python3 >/dev/null 2>&1; then
-            rm -f /var/log/fake-logind.log
-            python3 /usr/local/bin/fake-logind.py > /var/log/fake-logind.log 2>&1 &
-            _flpid=$!
-            _fl=0
-            while [ "$_fl" -lt 50 ]; do
-                if grep -q "Fake logind running" /var/log/fake-logind.log 2>/dev/null; then break; fi
-                if ! kill -0 "$_flpid" 2>/dev/null; then break; fi
-                sleep 0.1
-                _fl=$((_fl + 1))
-            done
-            if grep -q "Fake logind running" /var/log/fake-logind.log 2>/dev/null; then
-                log_inner "fake-logind iniciado (pid $_flpid)"
-            else
-                log_inner "aviso: fake-logind nao iniciou; Plasma pode falhar"
-                cat /var/log/fake-logind.log 2>/dev/null | while IFS= read -r _l; do log_inner "fake-logind: $_l"; done
-            fi
-        else
-            log_inner "aviso: python3 ausente; fake-logind nao pode iniciar"
-        fi
-    else
-        log_inner "aviso: fake-logind.py ausente no chroot; Plasma pode falhar"
-    fi
-fi
+# Phosh-only: sem fake-logind (KDE/Plasma removido).
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
 mkdir -p /run/wpa_supplicant /run/NetworkManager 2>/dev/null || true
@@ -1414,10 +1369,9 @@ run_session() {
         export WLR_RENDERER_ALLOW_SOFTWARE=1
         export LIBGL_ALWAYS_SOFTWARE=1
         export GALLIUM_DRIVER=llvmpipe
-        export LP_NUM_THREADS=8
+        export LP_NUM_THREADS=4
         export WLR_DRM_NO_MODIFIERS=1
-        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
-        export WLR_DRM_NO_ATOMIC=1
+        export WLR_SCENE_DISABLE_DIRECT_SCANOUT=0
         export WLR_NO_HARDWARE_CURSORS=1
         export WLR_DEBUG=error
         export NO_AT_BRIDGE=1
@@ -1426,46 +1380,8 @@ run_session() {
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
         export GSK_RENDERER=cairo
-        _de="${PHOSH_SELECTED_DE:-phosh}"
-        case "$_de" in
-            sxmo)
-                if command -v sxmo_winit.sh >/dev/null 2>&1 && command -v sxmobar >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
-                elif command -v sxmo_winit.sh >/dev/null 2>&1; then _cmd="sxmo_winit.sh"
-                elif command -v sway >/dev/null 2>&1; then _cmd="sway --config /etc/sway/config 2>/dev/null || sway"
-                else _cmd="phosh-session"; fi
-                ;;
-            plasma)
-                export XDG_SESSION_ID=auto
-                export XDG_SEAT=seat0
-                export XDG_VTNR=1
-                # Plasma deve usar o logind (fake-logind) em vez do seatd, para
-                # receber um fd DRM master (SET_MASTER) e abrir /dev/dri/card0.
-                export LIBSEAT_BACKEND=logind
-                export KWIN_DRM_DEVICES=/dev/dri/card0
-                # Evita tela preta em GPUs Mali/MediaTek: KWin nao usa
-                # modificadores DMA-BUF (sem render node utilizavel).
-                export KWIN_DRM_USE_MODIFIERS=0
-                export KWIN_ALLOW_DMABUF_V6=0
-                export KWIN_TRIPLE_BUFFER=0
-                export PLASMA_PLATFORM=phone:handset
-                export QT_QUICK_CONTROLS_STYLE=Plasma
-                export QT_QUICK_CONTROLS_MOBILE=true
-                export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
-                export XDG_CURRENT_DESKTOP=KDE
-                export KDE_SESSION_VERSION=6
-                export KWIN_COMPOSE=Q
-                export QT_QUICK_BACKEND=software
-                export QSG_RHI_BACKEND=software
-                if command -v startplasma-mobile >/dev/null 2>&1; then _cmd="startplasma-mobile"
-                elif command -v startplasmamobile >/dev/null 2>&1; then _cmd="startplasmamobile"
-                elif command -v startplasma-wayland >/dev/null 2>&1; then _cmd="startplasma-wayland"
-                elif command -v kwin_wayland >/dev/null 2>&1; then _cmd="kwin_wayland --drm --xwayland plasma-phone"
-                else _cmd="phosh-session"; fi
-                ;;
-            *)
-                _cmd="phosh-session"
-                ;;
-        esac
+        _de="phosh"
+        _cmd="phosh-session"
         printf '[chroot] ambiente selecionado: %s -> %s\n' "$_de" "$_cmd"
         if [ -S /run/user/1000/bus ]; then
             if command -v nice >/dev/null 2>&1; then
@@ -1536,137 +1452,22 @@ _start_watchdog() {
     ) &
     SESSION_WATCHDOG_PID=$!
 }
-
-# Watcher do botao power: liga/desliga a tela via backlight sysfs (sem wlr-randr).
-(
-    for _i in $(seq 1 60); do
-        for _s in /run/user/1000/wayland-*; do
-            [ -S "$_s" ] && break 2
-        done
-        sleep 1
-    done
-    echo on > /tmp/phosh-output.state 2>/dev/null || true
-
-    _touchscreen_events() {
-        for _ev in /dev/input/event*; do
-            [ -c "$_ev" ] || continue
-            _evname="${_ev##*/}"
-            _cap="/sys/class/input/$_evname/device/capabilities/abs"
-            [ -r "$_cap" ] || continue
-            # bit 53 = ABS_MT_POSITION_X (touchscreen)
-            _wi=0; _bi=53
-            set -- $(cat "$_cap" 2>/dev/null)
-            _wi=$(( 53 / 64 )); _bi=$(( 53 % 64 ))
-            [ $# -gt "$_wi" ] || continue
-            eval "_wv=\${$((_wi + 1))}"
-            _val=$(( 16#$_wv )) 2>/dev/null || continue
-            if [ $(( (_val >> _bi) & 1 )) -eq 1 ]; then
-                printf '%s\n' "$_ev"
-            fi
-        done
-    }
-
-    _brightness_files() {
-        for _b in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
-            [ -w "$_b" ] 2>/dev/null && printf '%s\n' "$_b"
-        done
-    }
-
-    _toggle_output() {
-        _lock=/tmp/phosh-power.lock
-        while ! mkdir "$_lock" 2>/dev/null; do
-            if [ -d "$_lock" ]; then
-                _age=$(( $(date +%s 2>/dev/null || echo 0) - $(stat -c %Y "$_lock" 2>/dev/null || echo 0) ))
-                [ "$_age" -gt 2 ] && rmdir "$_lock" 2>/dev/null || true
-            fi
-            sleep 0.1
-        done
-        _state=/tmp/phosh-output.state
-        [ -f "$_state" ] || echo on > "$_state"
-        _cur=$(cat "$_state" 2>/dev/null)
-        if [ "$_cur" = "on" ]; then
-            echo off > "$_state"
-            # salva brilho atual
-            for _bf in $(_brightness_files); do
-                cat "$_bf" 2>/dev/null > /tmp/phosh-saved-brightness 2>/dev/null
-                echo 0 > "$_bf" 2>/dev/null || true
-            done
-            # bloqueia touchscreen (chmod 000 fallback)
-            for _ts in $(_touchscreen_events); do
-                chmod 000 "$_ts" 2>/dev/null || true
-            done
-            echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
-            echo off > /sys/power/autosleep 2>/dev/null || true
-        else
-            echo on > "$_state"
-            # libera touchscreen
-            for _ts in $(_touchscreen_events); do
-                chmod 0666 "$_ts" 2>/dev/null || true
-            done
-            # restaura brilho
-            _saved=$(cat /tmp/phosh-saved-brightness 2>/dev/null)
-            [ -n "$_saved" ] || _saved=180
-            for _bf in $(_brightness_files); do
-                echo "$_saved" > "$_bf" 2>/dev/null || true
-            done
-            echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
-            echo off > /sys/power/autosleep 2>/dev/null || true
-        fi
-        rmdir "$_lock" 2>/dev/null || true
-    }
-
-    _cap_has_powerkey() {
-        _cf="$1"
-        [ -r "$_cf" ] || return 1
-        set -- $(cat "$_cf" 2>/dev/null)
-        _wi=$(( 116 / 64 ))
-        _bi=$(( 116 % 64 ))
-        [ $# -gt "$_wi" ] || return 1
-        eval "_wv=\${$((_wi + 1))}"
-        _val=$(( 16#$_wv ))
-        [ $(( (_val >> _bi) & 1 )) -eq 1 ]
-    }
-    for _dev in /dev/input/event*; do
-        [ -c "$_dev" ] || continue
-        _evname="${_dev##*/}"
-        if ! _cap_has_powerkey "/sys/class/input/$_evname/device/capabilities/key"; then
-            continue
-        fi
-        (
-            while :; do
-                getevent "$_dev" 2>/dev/null | while IFS= read -r _ev_type _ev_code _ev_value; do
-                    [ -n "$_ev_type" ] || continue
-                    _type=$((0x$_ev_type))
-                    [ "$_type" -eq 1 ] || continue
-                    _code=$((0x$_ev_code))
-                    [ "$_code" -eq 116 ] || continue
-                    _value=$((0x$_ev_value))
-                    [ "$_value" -eq 1 ] || continue
-                    _toggle_output
-                done
-                sleep 1
-            done
-        ) &
-    done
-    wait
-) &
-_POWER_WATCHER_PID=$!
-
+# Power watcher movido para o lado Android (outer); evita duplicacao e gargalo de CPU.
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta pixman primeiro (estavel, sem artefatos); cai para gles2 se falhar.
-run_session pixman
+# Tenta gles2 primeiro (mais rapido via GPU/llvmpipe); cai para pixman se falhar.
+run_session gles2
 SESSION_RC=$?
 if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+    log_inner "gles2 falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
     set_phoc_mode "1080x2340@60Hz" "1.75"
-    run_session pixman
+    run_session gles2
     SESSION_RC=$?
 fi
 if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
-    run_session gles2
+    log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman"
+    run_session pixman
     SESSION_RC=$?
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
@@ -1788,10 +1589,19 @@ _power_toggle() {
     echo on > "$RUN_DIR/power.state" 2>/dev/null || true
     rm -f "$RUN_DIR/power-brightness" "$RUN_DIR/power-touchmodes" 2>/dev/null || true
     _pdevs=0
-    # Monitora todos os eventos de input e filtra KEY_POWER (code 116) sem
-    # depender da capability (o bit pode estar em qualquer word).
+    # Monitora apenas dispositivos com KEY_POWER (bit 116) nas capabilities,
+    # evitando getevent em touchscreen/mouse (gargalo de CPU/toque).
     for _dev in /dev/input/event*; do
         [ -c "$_dev" ] || continue
+        _evname="${_dev##*/}"
+        _cap="/sys/class/input/$_evname/device/capabilities/key"
+        [ -r "$_cap" ] || continue
+        set -- $(cat "$_cap" 2>/dev/null)
+        _wi=$(( 116 / 64 )); _bi=$(( 116 % 64 ))
+        [ $# -gt "$_wi" ] || continue
+        eval "_wv=\${$((_wi + 1))}"
+        _val=$(( 16#$_wv )) 2>/dev/null || continue
+        [ $(( (_val >> _bi) & 1 )) -eq 1 ] || continue
         _pdevs=$((_pdevs + 1))
         _power_log "monitorando KEY_POWER em $_dev"
         (
@@ -1816,29 +1626,25 @@ _power_toggle() {
 _OUTER_POWER_PID=$!
 log "watcher de power (Android) iniciado (pid $_OUTER_POWER_PID)"
 
-# Watcher de afinidade desativado: restringir o phoc a 2 nucleos piora a
-# renderizacao por software e pode causar soft reboot (starvation do Android).
-# Mantemos apenas o governor performance nos nucleos grandes.
-for _c in 6 7; do
-    [ -w "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" ] && \
-        echo performance > "/sys/devices/system/cpu/cpu$_c/cpufreq/scaling_governor" 2>/dev/null || true
+# Aplica governor performance em TODOS os nucleos (maximiza responsividade).
+for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    [ -w "$_g" ] && echo performance > "$_g" 2>/dev/null || true
 done
-log "governor performance aplicado nos nucleos 6,7 (sem restricao de afinidade)"
+log "governor performance aplicado em todos os nucleos"
 _CPU_WATCHER_PID=""
 # Watcher de afinidade: aplica taskset -pc 6,7 e renice -15 no compositor
-# (sway, phoc ou kwin_wayland) quando ele aparecer, sem restringir outros.
+# (phoc) quando ele aparecer. Polling rapido (1s) para nao perder a janela.
 (
     while :; do
-        for _pn in sway phoc kwin_wayland; do
-            for _pid in $(pidof "$_pn" 2>/dev/null); do
-                taskset -pc 6,7 "$_pid" >/dev/null 2>&1 || true
-                renice -n -15 -p "$_pid" >/dev/null 2>&1 || true
-            done
+        for _pid in $(pidof phoc 2>/dev/null); do
+            taskset -pc 6,7 "$_pid" >/dev/null 2>&1 || true
+            renice -n -15 -p "$_pid" >/dev/null 2>&1 || true
         done
-        sleep 2
+        sleep 1
     done
 ) &
 _CPU_AFFINITY_PID=$!
+log "watcher de afinidade (cpu6,7) iniciado (pid $_CPU_AFFINITY_PID)"
 log "watcher de afinidade (cpu6,7) iniciado (pid $_CPU_AFFINITY_PID)"
 
 SESSION_RC=1
