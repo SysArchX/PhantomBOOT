@@ -658,6 +658,13 @@ do_wmt_wifi_write() {
             ksud sepolicy patch "$_rule" >/tmp/ksud-wmt.log 2>&1 && \
                 log "SELinux: regra aplicada via ksud: $_rule" || true
         done
+        # SELinux: sockets netlink/wpa para o Connsys/WMT.
+        for _rule in \
+            "allow $_src_type self:netlink_socket { create bind read write }" \
+            "allow $_src_type self:unix_stream_socket { connectto }"; do
+            ksud sepolicy patch "$_rule" >/tmp/ksud-wmt.log 2>&1 && \
+                log "SELinux: regra aplicada via ksud: $_rule" || true
+        done
         if echo 1 > /dev/wmtWifi 2>/tmp/wmt-wifi.err; then
             log "wmtWifi: escrito 1 apos regra SELinux (alvo=$_tgt_type)"
             return 0
