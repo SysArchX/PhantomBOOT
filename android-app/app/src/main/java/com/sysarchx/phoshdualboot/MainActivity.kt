@@ -223,7 +223,7 @@ private fun PhoshApp() {
             }
         }
         withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
-        checkUpdate(false)
+        checkUpdate(true)
     }
 
     LaunchedEffect(Unit) { delay(1500); splash = false }
@@ -475,11 +475,15 @@ private fun PhoshApp() {
                 picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
             }
             Spacer(Modifier.height(10.dp))
-            ActionCard(Icons.Rounded.Visibility, "Ver log", "Diagnóstico da última tentativa", phase != Phase.LAUNCHING) {
+            ActionCard(Icons.Rounded.Visibility, "Ver log", "Diagnóstico completo do boot", phase != Phase.LAUNCHING) {
                 scope.launch {
-                    logText = withContext(Dispatchers.IO) { RootManager.readLogTail(200).joinToString("\n") }
+                    logText = withContext(Dispatchers.IO) { RootManager.collectReport() }
                     showLog = true
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            ActionCard(Icons.Rounded.Refresh, "Reinstalar scripts", "Atualiza scripts e binários no dispositivo", phase != Phase.LAUNCHING && !importing) {
+                refresh(true)
             }
             Spacer(Modifier.height(10.dp))
             ActionCard(

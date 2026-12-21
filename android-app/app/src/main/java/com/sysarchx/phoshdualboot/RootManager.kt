@@ -38,7 +38,7 @@ object RootManager {
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
     private const val LAUNCH_FAIL_MARKER = "PHOSHDUALBOOT_LAUNCH_FAIL"
 
-    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh")
+    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh", "phosh_diag.sh")
     private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
     private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
 
@@ -509,8 +509,8 @@ object RootManager {
         val cmd = buildString {
             append("echo '===== boot.log ====='\n")
             append("tail -n 400 ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
-            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log; do\n")
-            append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; tail -n 250 ${q(RUN_DIR)}/\$f; fi\n")
+            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt; do\n")
+            append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; tail -n 400 ${q(RUN_DIR)}/\$f; fi\n")
             append("done\n")
             append("echo '===== dmesg ====='\n")
             append("dmesg 2>/dev/null | tail -n 100 || true\n")
