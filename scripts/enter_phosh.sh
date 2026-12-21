@@ -1246,7 +1246,7 @@ fi
 # Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
 (
     while true; do
-        sleep 5
+        sleep 10
         if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
             log_inner "watchdog: NetworkManager caiu; reiniciando"
             stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
