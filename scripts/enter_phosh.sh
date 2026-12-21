@@ -1390,13 +1390,10 @@ run_session() {
         export MOZ_ENABLE_WAYLAND=1
         export WLR_LIBINPUT_NO_DEVICES=1
         export GSK_RENDERER=cairo
-        _de="phosh"
-        _cmd="phosh-session"
-        printf '[chroot] ambiente selecionado: %s -> %s\n' "$_de" "$_cmd"
         if [ -S /run/user/1000/bus ]; then
-            exec $_cmd
+            exec phosh-session
         fi
-        exec dbus-run-session -- $_cmd
+        exec dbus-run-session -- phosh-session
     ' >> "$_slog" 2>&1
     _rc=$?
     kill "$_syncpid" 2>/dev/null || true
@@ -1474,8 +1471,7 @@ if [ "$SESSION_RC" -ne 0 ]; then
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
-kill "$_POWER_WATCHER_PID" 2>/dev/null || true
-wait "$_POWER_WATCHER_PID" 2>/dev/null || true
+true
 _end=$(date +%s 2>/dev/null || echo 0)
 log_inner "phosh-session terminou (rc=$SESSION_RC, $((_end - _start))s)"
 tail -100 /var/log/phosh-session.pixman.log 2>/dev/null | while IFS= read -r _l; do log_inner "sessao-pixman: $_l"; done
@@ -1646,7 +1642,6 @@ _CPU_WATCHER_PID=""
     done
 ) &
 _CPU_AFFINITY_PID=$!
-log "watcher de afinidade (cpu6,7) iniciado (pid $_CPU_AFFINITY_PID)"
 log "watcher de afinidade (cpu6,7) iniciado (pid $_CPU_AFFINITY_PID)"
 
 SESSION_RC=1

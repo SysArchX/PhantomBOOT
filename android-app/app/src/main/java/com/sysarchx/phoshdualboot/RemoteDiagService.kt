@@ -36,7 +36,7 @@ class RemoteDiagService : Service() {
 
         @Volatile var pending: RemoteCommand? = null
         @Volatile var lastResult: String? = null
-        @Volatile var autoRun: Boolean = false
+        @Volatile var autoRun: Boolean = true
         @Volatile var executing: Boolean = false
 
         fun start(context: Context) {

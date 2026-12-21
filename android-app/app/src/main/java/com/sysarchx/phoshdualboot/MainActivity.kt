@@ -111,7 +111,7 @@ private fun PhoshApp() {
     var remoteCmd by remember { mutableStateOf<RemoteCommand?>(null) }
     var remoteRunning by remember { mutableStateOf(false) }
     var remoteResult by remember { mutableStateOf<String?>(null) }
-    var remoteAutoRun by remember { mutableStateOf(false) }
+    var remoteAutoRun by remember { mutableStateOf(true) }
 
     fun runRemote(rc: RemoteCommand) {
         remoteRunning = true
