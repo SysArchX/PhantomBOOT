@@ -3,6 +3,9 @@
 # Encerra a sessao Debian Phosh, desmonta o rootfs com seguranca e devolve
 # o controle para a One UI (hwcomposer -> surfaceflinger -> zygote).
 #
+# Versao do script (lida pelo app para confirmar atualizacao):
+# SCRIPT_VERSION=2.1.0
+#
 # Uso: /system/bin/sh /data/local/linux/scripts/exit_phosh.sh [motivo]
 # Pode ser chamado pelo enter_phosh.sh, pelo panic_button.sh ou manualmente
 # via adb/root.

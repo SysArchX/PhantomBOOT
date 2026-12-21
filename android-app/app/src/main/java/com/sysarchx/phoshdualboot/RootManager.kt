@@ -16,6 +16,7 @@ data class DeviceStatus(
     val inputDevices: Int = 0,
     val scriptsInstalled: Boolean = false,
     val binariesInstalled: Boolean = false,
+    val scriptVersion: String? = null,
     val freeDataBytes: Long = 0L,
     val rootChecked: Boolean = false,
     val error: String? = null,
@@ -95,6 +96,7 @@ object RootManager {
             .exec().getOut().any { it.trim() == "yes" }
         val inputCount = countInputDevices()
         val freeBytes = readFreeDataBytes()
+        val installedScriptVersion = readInstalledScriptVersion()
 
         return DeviceStatus(
             rootGranted = true,
@@ -106,8 +108,22 @@ object RootManager {
             scriptsInstalled = scriptsOk,
             binariesInstalled = binariesOk,
             freeDataBytes = freeBytes,
+            scriptVersion = installedScriptVersion,
             error = error,
         )
+    }
+
+    fun readInstalledScriptVersion(): String? {
+        return try {
+            val out = Shell.cmd(
+                "grep -E '^[#[:space:]]*SCRIPT_VERSION=' ${q("$SCRIPTS_DIR/enter_phosh.sh")} 2>/dev/null | head -1"
+            ).exec().getOut()
+            val line = out.firstOrNull { it.isNotBlank() }?.trim() ?: return null
+            val value = line.substringAfter("SCRIPT_VERSION=").trim().trim('"', '\'')
+            if (value.isBlank()) null else value
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun readImageSize(): Long {

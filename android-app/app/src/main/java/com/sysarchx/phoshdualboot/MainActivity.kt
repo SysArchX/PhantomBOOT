@@ -374,7 +374,7 @@ private fun PhoshApp() {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(if (status.rootGranted) StatusGreen else StatusRed))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "v$version  ·  KernelSU  ·  Ponte VPS",
+                            "v$version  ·  KernelSU  ·  Scripts: ${status.scriptVersion ?: "?"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -461,6 +461,9 @@ private fun PhoshApp() {
                     scope.launch {
                         val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
                         android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
+                        if (r.first) {
+                            withContext(Dispatchers.IO) { refresh(true) }
+                        }
                     }
                 }
             }
