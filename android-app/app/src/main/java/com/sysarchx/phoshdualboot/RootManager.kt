@@ -173,6 +173,55 @@ object RootManager {
         }
     }
 
+    /** Instala os scripts mais recentes baixados do GitHub (raw), com fallback para assets. */
+    fun installScriptsLatest(context: Context): Pair<Boolean, String?> {
+        return try {
+            val delimiter = "PHOSHDUALBOOT_EOF_${System.nanoTime()}"
+            val builder = StringBuilder()
+            builder.append("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)} || exit 1\n")
+            for (name in ALL_SCRIPTS) {
+                val raw = fetchRemoteScript(name) ?: context.assets.open(name).bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }.replace("\r\n", "\n")
+                if (raw.contains(delimiter)) {
+                    return Pair(false, "Delimitador de script inválido.")
+                }
+                builder.append("cat > ${q("$SCRIPTS_DIR/$name")} <<'$delimiter'\n")
+                builder.append(raw)
+                if (!raw.endsWith("\n")) builder.append('\n')
+                builder.append("$delimiter\n")
+                builder.append("chmod 0755 ${q("$SCRIPTS_DIR/$name")} || exit 1\n")
+                builder.append("chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true\n")
+            }
+            builder.append("echo $DEVICE_SCRIPTS_MARKER\n")
+
+            val result = Shell.cmd(builder.toString()).exec()
+            val output = (result.out + result.err).joinToString("\n")
+            if (result.isSuccess && output.contains(DEVICE_SCRIPTS_MARKER)) {
+                Pair(true, null)
+            } else {
+                Pair(false, output.ifBlank { "Falha ao instalar scripts." })
+            }
+        } catch (t: Throwable) {
+            Pair(false, t.message ?: "Falha ao instalar scripts.")
+        }
+    }
+
+    private fun fetchRemoteScript(name: String): String? {
+        return try {
+            val url = java.net.URL("https://raw.githubusercontent.com/SysArchX/PhantomBOOT/main/PhoshDualBoot/scripts/$name")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 12000
+                setRequestProperty("User-Agent", "PhoshDualBoot")
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8).replace("\r\n", "\n") }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun installBinaries(context: Context): Pair<Boolean, String?> {
         return try {
             val builder = StringBuilder()

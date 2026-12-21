@@ -457,6 +457,12 @@ private fun PhoshApp() {
                         android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
+                BottomAction(Icons.Rounded.Refresh, "Scripts", phase == Phase.READY, modifier = Modifier.weight(1f)) {
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
+                        android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
 
 
