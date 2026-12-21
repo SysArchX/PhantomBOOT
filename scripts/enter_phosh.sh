@@ -1246,10 +1246,14 @@ fi
 # Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
 (
     while true; do
-        sleep 15
+        sleep 5
         if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
             log_inner "watchdog: NetworkManager caiu; reiniciando"
             stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
+            sleep 2
+            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+            nmcli radio wifi on 2>/dev/null || true
+            nmcli networking on 2>/dev/null || true
         fi
         # Se wlan0 caiu/sumiu, reset do chip MediaTek e reinicio do NM.
         if ! ip link show "$WLAN_IF" 2>/dev/null | grep -q 'state UP'; then
@@ -1267,6 +1271,10 @@ fi
             if [ -x /usr/sbin/NetworkManager ]; then
                 stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
             fi
+            sleep 2
+            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+            nmcli radio wifi on 2>/dev/null || true
+            nmcli networking on 2>/dev/null || true
         fi
         if [ -x /usr/sbin/wpa_supplicant ] && pgrep -x NetworkManager >/dev/null 2>&1; then
             if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
@@ -1510,22 +1518,28 @@ log_inner "backlight ajustado para o maximo"
 # CSS para o notch: empurra a barra inteira para baixo do notch central e margem segura nos cantos.
 cat > /etc/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 150px; }
-phosh-top-panel .center { margin-left: 120px; }
+phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
+phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 150px; }
-phosh-top-panel .center { margin-left: 120px; }
+phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
+phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-left: 150px; }
-phosh-top-panel .center { margin-left: 120px; }
+phosh-top-panel .clock { margin-left: 180px; margin-start: 180px; }
+phosh-top-panel .center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel box.center { margin-left: 160px; margin-start: 160px; }
+phosh-top-panel > box:nth-child(2) { margin-left: 160px; margin-start: 160px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
