@@ -179,6 +179,14 @@ private fun PhoshApp() {
                 updateDone = null
                 updateProgress = -1
                 showUpdate = true
+            } else if (openIfFound) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        context,
+                        if (info == null) "Já está na última versão (ou sem conexão)." else "Atualização disponível: v${info.version}",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
     }
