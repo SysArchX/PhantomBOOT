@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.5.0
+# SCRIPT_VERSION=2.6.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1405,6 +1405,36 @@ if [ -x /usr/sbin/NetworkManager ]; then
         fi
         # Scan direto final.
         log_inner "scan direto final (iw): $(iw dev "$WLAN_IF" scan 2>&1 | grep -iE 'SSID:' | head -8 | tr '\n' ' ')"
+    ) &
+# Diagnostico completo de Wi-Fi no inicio da sessao (rodar antes de tentar conectar).
+    # Salva em /tmp/run-out/wifi-diag-inicial.txt para o botao Logs do app.
+    (
+        sleep 8
+        {
+            echo "===== WIFI DIAG INICIAL ($(date)) ====="
+            echo "--- uname/kernel ---"; uname -a 2>&1
+            echo "--- ip link ---"; ip link show "$WLAN_IF" 2>&1
+            echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>&1
+            echo "--- rfkill ---"; rfkill list 2>&1; rfkill unblock all 2>/dev/null; rfkill unblock wifi 2>/dev/null
+            echo "--- iw dev info ---"; iw dev "$WLAN_IF" info 2>&1
+            echo "--- iw reg ---"; iw reg get 2>&1
+            echo "--- power/control ---"; _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null)"; echo "device=$_wd"; cat "$_wd/power/control" 2>&1; echo "runtime_status=$(cat $_wd/power/runtime_status 2>/dev/null)"
+            echo "--- /dev/wmtWifi ---"; ls -l /dev/wmtWifi 2>&1; cat /dev/wmtWifi 2>&1 || true
+            echo "--- nmcli general ---"; nmcli general status 2>&1
+            echo "--- nmcli device status ---"; nmcli device status 2>&1
+            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1
+            echo "--- nmcli device wifi list ---"; nmcli device wifi list 2>&1
+            echo "--- nmcli connection ---"; nmcli connection show 2>&1
+            echo "--- wpa status ---"; wpa_cli -i "$WLAN_IF" status 2>&1 || true
+            echo "--- wpa log ---"; tail -n 30 /tmp/run-out/wpa.log 2>&1
+            echo "--- nm.log tail ---"; tail -n 40 /tmp/run-out/nm.log 2>&1
+            echo "--- dmesg wlan/mtk/wmt (tail) ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -30
+            echo "--- udev net_db ---"; ls -la /run/udev/data/n* 2>&1
+            echo "--- wifi.conf ---"; cat /data/local/linux/wifi.conf 2>&1
+            echo "--- system-connections ---"; ls -la /etc/NetworkManager/system-connections/ 2>&1
+            echo "--- UUIDs dos perfis ---"; for _f in /etc/NetworkManager/system-connections/*.nmconnection; do [ -e "$_f" ] || continue; echo "--- $_f ---"; grep -E '^(id|uuid|ssid|interface-name)=' "$_f" 2>/dev/null; done
+            echo "--- fim diag inicial ---"
+        } > /tmp/run-out/wifi-diag-inicial.txt 2>&1
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
