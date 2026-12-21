@@ -38,7 +38,7 @@ object RootManager {
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
     private const val LAUNCH_FAIL_MARKER = "PHOSHDUALBOOT_LAUNCH_FAIL"
 
-    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh", "fake-logind.py")
+    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh")
     private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
     private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
 
@@ -353,7 +353,7 @@ object RootManager {
 
     fun setSelectedEnvironment(env: String): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        val allowed = setOf("sxmo", "phosh", "plasma")
+        val allowed = setOf("phosh")
         if (env !in allowed) return Pair(false, "Ambiente inválido: $env")
         val cmd = "mkdir -p ${q(BASE_DIR)} && printf '%s\\n' ${q(env)} > ${q(SELECTED_DE_PATH)} && chmod 0644 ${q(SELECTED_DE_PATH)} && echo PHOSHDUALBOOT_DE_OK"
         val result = Shell.cmd(cmd).exec()
@@ -367,11 +367,7 @@ object RootManager {
 
     fun checkEnvironmentBinary(env: String): Boolean {
         if (!requestRoot()) return false
-        val checkCmd = when (env) {
-            "sxmo" -> "command -v sxmo_winit.sh >/dev/null 2>&1 && command -v sxmobar >/dev/null 2>&1"
-            "plasma" -> "command -v startplasma-mobile >/dev/null 2>&1 || command -v startplasmamobile >/dev/null 2>&1 || command -v startplasma-wayland >/dev/null 2>&1 || command -v kwin_wayland >/dev/null 2>&1"
-            else -> "command -v phosh-session >/dev/null 2>&1"
-        }
+        val checkCmd = "command -v phosh-session >/dev/null 2>&1"
         val cmd = "if [ -f ${q(IMAGE_PATH)} ]; then " +
             "MNT=${q(BASE_DIR)}/mnt; " +
             "mkdir -p \$MNT; " +
@@ -419,11 +415,7 @@ object RootManager {
         onProgress: (String, Float) -> Unit,
     ): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        val packages = when (environment) {
-            "sxmo" -> "sxmo-utils sway wofi foot lisgd wvkbd"
-            "plasma" -> "plasma-mobile kwin-wayland maliit-keyboard konsole"
-            else -> "phosh-core phoc squeekboard"
-        }
+        val packages = "phosh-core phoc squeekboard"
         val mountPoint = "$BASE_DIR/mnt"
         val progressFile = "$mountPoint/tmp/pkg-progress.txt"
         val script = buildString {
