@@ -75,11 +75,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sysarchx.phoshdualboot.ui.CardBorder
 import com.sysarchx.phoshdualboot.ui.PhantomBootTheme
 import com.sysarchx.phoshdualboot.ui.StatusGreen
 import com.sysarchx.phoshdualboot.ui.StatusRed
-import com.sysarchx.phoshdualboot.ui.TerminalGreen
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -346,29 +344,27 @@ private fun PhoshApp() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "> PHANTOMBOOT_",
+                    "PhantomBOOT",
                     style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, lineHeight = 40.sp),
-                    color = TerminalGreen,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            Text("// linux phosh nativo no android :: codinome phantom", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Text("[v$version] // by SysArchX", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            Text("v$version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Text("[NET] ponte remota VPS: ativa", style = MaterialTheme.typography.bodySmall, color = StatusGreen, fontWeight = FontWeight.Bold)
+            Text("Ponte remota VPS: ativa", style = MaterialTheme.typography.bodySmall, color = StatusGreen, fontWeight = FontWeight.Bold)
 
             Spacer(Modifier.height(28.dp))
-            SectionLabel("// STATUS")
+            SectionLabel("Status")
             Spacer(Modifier.height(10.dp))
             StatusCard(status = status, phase = phase)
 
             Spacer(Modifier.height(20.dp))
 
-            SectionLabel("// AMBIENTE GRAFICO")
+            SectionLabel("Ambiente Gráfico")
             Spacer(Modifier.height(10.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -455,7 +451,7 @@ private fun PhoshApp() {
                 }
             }
 
-            SectionLabel("// ACOES")
+            SectionLabel("Ações")
             Spacer(Modifier.height(10.dp))
 
             Button(
@@ -471,7 +467,7 @@ private fun PhoshApp() {
                 ),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
             ) {
-                Text("> INICIAR SISTEMA", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Iniciar Sistema", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -761,13 +757,13 @@ private fun PhoshApp() {
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "> PHANTOMBOOT_",
+                        "PhantomBOOT",
                         style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, fontSize = 40.sp),
-                        color = TerminalGreen,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Linux Phosh nativo no Android",
+                        "v$version",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -844,7 +840,7 @@ private fun ActionCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, CardBorder),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         onClick = onClick,
         enabled = enabled,
     ) {
@@ -866,7 +862,7 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
         modifier = Modifier.fillMaxWidth().animateContentSize(),
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, CardBorder),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -876,8 +872,8 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                     Text(
                         when {
                             phase == Phase.CHECKING -> "Verificando…"
-                            status.ready -> "PRONTO PARA DUAL-BOOT"
-                            else -> "CONFIGURACAO PENDENTE"
+                            status.ready -> "Pronto para dual-boot"
+                            else -> "Configuração pendente"
                         },
                         color = if (status.ready) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp,
@@ -898,8 +894,8 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                     label = "Root KernelSU",
                     value = when {
                         !status.rootChecked -> "..."
-                        status.rootGranted -> "[OK]"
-                        else -> "[--]"
+                        status.rootGranted -> "OK"
+                        else -> "Não"
                     },
                     ok = status.rootGranted,
                     loading = !status.rootChecked,
@@ -908,7 +904,7 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Storage,
                     label = "Imagem Linux",
-                    value = if (status.imageFound) formatBytes(status.imageBytes) else "[--]",
+                    value = if (status.imageFound) formatBytes(status.imageBytes) else "Não",
                     ok = status.imageFound,
                 )
             }
@@ -918,14 +914,14 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Memory,
                     label = "Hardware DRM",
-                    value = if (status.drmAvailable) "/dev/dri/card0" else "[--]",
+                    value = if (status.drmAvailable) "Disponível" else "Não",
                     ok = status.drmAvailable,
                 )
                 StatusTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Terminal,
                     label = "Auxiliares",
-                    value = if (status.binariesInstalled) "OK" else "[--]",
+                    value = if (status.binariesInstalled) "OK" else "Não",
                     ok = status.binariesInstalled,
                 )
             }
@@ -945,8 +941,8 @@ private fun StatusTile(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF0D1117),
-        border = BorderStroke(1.dp, CardBorder),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -980,7 +976,7 @@ private fun EnvCard(title: String, subtitle: String, selected: Boolean, modifier
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else CardBorder),
+        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
         onClick = onClick,
     ) {
         Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -995,14 +991,14 @@ private fun EnvCard(title: String, subtitle: String, selected: Boolean, modifier
 
 @Composable
 private fun EmergencyHint() {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surfaceVariant, border = BorderStroke(1.dp, CardBorder)) {
-        Row(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(14.dp))
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+        Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
             Column {
-                Text("[!] RETORNO DE EMERGENCIA", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text("Retorno de emergência", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(2.dp))
-                Text("segure vol+ e vol- por 5s", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
+                Text("Segure Volume + e Volume − por 5 segundos para voltar ao Android.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
             }
         }
     }
