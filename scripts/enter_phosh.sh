@@ -1263,7 +1263,13 @@ fi
         fi
         # Se wlan0 caiu/sumiu (admin down), reset do chip MediaTek e reinicio do NM.
         # (nao resetar so por falta de carrier/conexao; isso matava toda tentativa de conexao)
-        if ! ip link show "$WLAN_IF" 2>/dev/null | grep -qE '<[^>]*\bUP\b[^>]*>'; then
+        # Verifica a flag UP entre <...> de forma compativel com busybox (sem \b).
+        _wflags="$(ip link show "$WLAN_IF" 2>/dev/null | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+        case ",$_wflags," in
+            *,UP,*) _wadmin_up=1 ;;
+            *) _wadmin_up=0 ;;
+        esac
+        if [ "$_wadmin_up" != "1" ]; then
             log_inner "watchdog: $WLAN_IF down; resetando chip MediaTek"
             echo 0 > /dev/wmtWifi 2>/dev/null || true
             sleep 0.5
