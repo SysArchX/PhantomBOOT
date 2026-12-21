@@ -1261,8 +1261,9 @@ fi
             nmcli radio wifi on 2>/dev/null || true
             nmcli networking on 2>/dev/null || true
         fi
-        # Se wlan0 caiu/sumiu, reset do chip MediaTek e reinicio do NM.
-        if ! ip link show "$WLAN_IF" 2>/dev/null | grep -q 'state UP'; then
+        # Se wlan0 caiu/sumiu (admin down), reset do chip MediaTek e reinicio do NM.
+        # (nao resetar so por falta de carrier/conexao; isso matava toda tentativa de conexao)
+        if ! ip link show "$WLAN_IF" 2>/dev/null | grep -qE '<[^>]*\bUP\b[^>]*>'; then
             log_inner "watchdog: $WLAN_IF down; resetando chip MediaTek"
             echo 0 > /dev/wmtWifi 2>/dev/null || true
             sleep 0.5
