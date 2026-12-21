@@ -348,8 +348,13 @@ private fun PhoshApp() {
                     style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, lineHeight = 40.sp),
                     color = MaterialTheme.colorScheme.primary,
                 )
-                FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalIconButton(onClick = { checkUpdate(true) }, enabled = phase != Phase.LAUNCHING && !importing) {
+                        Icon(Icons.Rounded.Update, contentDescription = "Verificar atualização")
+                    }
+                    FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
+                    }
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -485,18 +490,7 @@ private fun PhoshApp() {
             ActionCard(Icons.Rounded.Refresh, "Reinstalar scripts", "Atualiza scripts e binários no dispositivo", phase != Phase.LAUNCHING && !importing) {
                 refresh(true)
             }
-            Spacer(Modifier.height(10.dp))
-            ActionCard(
-                Icons.Rounded.Update,
-                "Verificar atualização",
-                when {
-                    updateChecking -> "Verificando…"
-                    updateInfo != null -> "Nova versão v${updateInfo?.version} disponível"
-                    updateChecked -> "Versão $version é a mais recente"
-                    else -> "Versão $version · toque para verificar"
-                },
-                phase != Phase.LAUNCHING && !importing,
-            ) { checkUpdate(true) }
+
 
             Spacer(Modifier.height(24.dp))
             EmergencyHint()
