@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.8.0
+# SCRIPT_VERSION=2.9.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1380,51 +1380,62 @@ if [ -x /usr/sbin/NetworkManager ]; then
         sleep 2
         log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
         log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
-        # Ativa as conexoes pre-configuradas (autoconnect).
-        # Tenta todas as conexoes wifi_N, nao apenas wifi_1.
-        for _attempt in 1 2 3; do
-            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                _conn_result="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
-                log_inner "nmcli connection up $_wcn (tentativa $_attempt): ${_conn_result:-ok}"
+        # v2.9.0: NAO forcar "connection up" em todos os perfis. Cada "connection up"
+        # derruba a conexao atual e tenta outra rede, causando loop infinito.
+        # Primeiro espera o autoconnect do NetworkManager (ate 20s).
+        _wifi_connected() { nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; }
+        _wifi_ssid_visible() { nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$1"; }
+        _wait_autoconnect() {
+            _i=0
+            while [ "$_i" -lt 10 ]; do
+                _wifi_connected && return 0
                 sleep 2
+                _i=$((_i + 1))
             done
-            # Verifica se conectou.
-            if nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-                log_inner "Wi-Fi conectado com sucesso na tentativa $_attempt"
-                break
-            fi
-            sleep 3
-        done
-        # Fallback: tenta conectar a primeira rede disponivel com senha salva.
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-            _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
-            if [ -n "$_first_saved" ]; then
-                _conn_result="$(nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>&1)"
-                log_inner "fallback connection up $_first_saved: ${_conn_result:-ok}"
-            fi
+            return 1
+        }
+        if _wait_autoconnect; then
+            log_inner "Wi-Fi conectado automaticamente pelo NetworkManager"
+        else
+            # Tenta apenas perfis cujo SSID esta visivel no scan.
+            for _attempt in 1 2 3; do
+                _wifi_connected && break
+                nmcli device wifi rescan 2>/dev/null || true
+                sleep 3
+                for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                    _wifi_connected && break
+                    _wssid="$(nmcli -t -f 802-11-wireless.ssid connection show "$_wcn" 2>/dev/null | head -1)"
+                    [ -z "$_wssid" ] && continue
+                    _wifi_ssid_visible "$_wssid" || continue
+                    _conn_result="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
+                    log_inner "nmcli connection up $_wcn (tentativa $_attempt): ${_conn_result:-ok}"
+                    sleep 2
+                done
+                _wifi_connected && break
+                sleep 3
+            done
         fi
-        # Fallback 2: tenta conectar diretamente por SSID (se houver redes salvas).
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-            _wifi_list="$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null | head -5)"
-            log_inner "wifi list para conexao direta: $_wifi_list"
-        fi
-        # Fallback 3: tenta nmcli device wifi connect com SSID/senha do wifi.conf.
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+        if _wifi_connected; then
+            log_inner "Wi-Fi conectado: $(nmcli -t -f GENERAL.CONNECTION device show "$WLAN_IF" 2>/dev/null | head -1)"
+        else
+            # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf,
+            # apenas para SSIDs visiveis no scan.
             _wc="/data/local/linux/wifi.conf"
             if [ -f "$_wc" ]; then
                 while IFS='|' read -r _ws _wp; do
                     [ -z "$_ws" ] && continue
+                    _wifi_connected && break
+                    _wifi_ssid_visible "$_ws" || continue
                     _conn_result="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
                     log_inner "device wifi connect $_ws: ${_conn_result:-ok}"
-                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
                     sleep 2
                 done < "$_wc"
             fi
         fi
-        # Fallback 4: tenta conectar a rede "João" diretamente.
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-            _conn_result="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
-            log_inner "fallback João: ${_conn_result:-ok}"
+        if _wifi_connected; then
+            log_inner "Wi-Fi conectado com sucesso"
+        else
+            log_inner "Wi-Fi ainda desconectado; autoconnect do NM tentara novamente"
         fi
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
@@ -1558,28 +1569,32 @@ fi
                 nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
                 nmcli networking on 2>/dev/null || true
                 nmcli radio wifi on 2>/dev/null || true
-                # Tenta conectar aos perfis salvos (sem rescan).
+                # v2.9.0: tenta apenas o perfil cujo SSID esta visivel no scan.
+                # NAO iterar sobre todos os perfis (cada "connection up" derruba a atual).
+                nmcli device wifi rescan 2>/dev/null || true
+                sleep 2
                 for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                    _wssid="$(nmcli -t -f 802-11-wireless.ssid connection show "$_wcn" 2>/dev/null | head -1)"
+                    [ -z "$_wssid" ] && continue
+                    nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_wssid" || continue
                     _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
                     log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
                     nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
                 done
-                # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf.
+                # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf,
+                # apenas para SSIDs visiveis no scan.
                 if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
                     _wc="/data/local/linux/wifi.conf"
                     if [ -f "$_wc" ]; then
                         while IFS='|' read -r _ws _wp; do
                             [ -z "$_ws" ] && continue
+                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                            nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_ws" || continue
                             _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
                             log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
-                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
                         done < "$_wc"
                     fi
-                fi
-                # Fallback: tenta conectar a rede "João" diretamente.
-                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-                    _rc="$(nmcli device wifi connect "João" password "jl123456" ifname "$WLAN_IF" 2>&1)"
-                    log_inner "watchdog: fallback João: ${_rc:-ok}"
                 fi
             fi
         else
