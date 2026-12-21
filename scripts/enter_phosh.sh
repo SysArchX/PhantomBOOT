@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.4.1
+# SCRIPT_VERSION=2.5.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -619,6 +619,11 @@ stop wpa_supplicant 2>/dev/null || true
 stop vendor.wpa_supplicant 2>/dev/null || true
 for _wsvc in wificond vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl wlan_assistant; do
     stop "$_wsvc" 2>/dev/null || true
+    setprop ctl.stop "$_wsvc" 2>/dev/null || true
+done
+# Desativa os servicos Wi-Fi no init para evitar restart automatico.
+for _wsvc in wificond wlan_assistant; do
+    setprop init.svc."$_wsvc" stopped 2>/dev/null || true
 done
 # Mata o wpa_supplicant do Android agressivamente (incluindo /vendor/bin/hw/).
 pkill -f wpa_supplicant 2>/dev/null || true
@@ -1284,7 +1289,8 @@ if [ -f "$_WIFI_CONF" ]; then
     while IFS='|' read -r _WIFI_SSID _WIFI_PSK; do
         [ -z "$_WIFI_SSID" ] && continue
         _WIFI_IDX=$((_WIFI_IDX + 1))
-        _WIFI_UUID="a1b2c3d4-e5f6-7890-abcd-ef123456789$_WIFI_IDX"
+        # Gera UUID valido (formato xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+        _WIFI_UUID="$(printf '%08x-%04x-%04x-%04x-%012x' $_WIFI_IDX $((_WIFI_IDX + 1000)) $((_WIFI_IDX + 2000)) $((_WIFI_IDX + 3000)) $((_WIFI_IDX + 4000)) 2>/dev/null || echo "a1b2c3d4-e5f6-7890-abcd-ef123456789$_WIFI_IDX")"
         _WIFI_FILE="/etc/NetworkManager/system-connections/wifi_${_WIFI_IDX}.nmconnection"
         cat > "$_WIFI_FILE" <<NMCONN
 [connection]
@@ -1292,6 +1298,7 @@ id=wifi_${_WIFI_IDX}
 uuid=$_WIFI_UUID
 type=wifi
 autoconnect=true
+autoconnect-priority=100
 interface-name=$WLAN_IF
 
 [wifi]
@@ -1313,6 +1320,8 @@ NMCONN
         chmod 600 "$_WIFI_FILE" 2>/dev/null || true
         log_inner "rede Wi-Fi pre-configurada: $_WIFI_SSID (autoconnect)"
     done < "$_WIFI_CONF"
+    # Recarrega as conexoes no NM apos criar os arquivos.
+    nmcli connection reload 2>/dev/null || true
 fi
 # Preserva perfis salvos; remove apenas perfis com interface errada.
 for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
@@ -1348,14 +1357,31 @@ if [ -x /usr/sbin/NetworkManager ]; then
         log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
         # Ativa as conexoes pre-configuradas (autoconnect).
         # Tenta todas as conexoes wifi_N, nao apenas wifi_1.
-        for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-            nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>/dev/null || true
-            sleep 1
+        for _attempt in 1 2 3; do
+            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                _conn_result="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
+                log_inner "nmcli connection up $_wcn (tentativa $_attempt): ${_conn_result:-ok}"
+                sleep 2
+            done
+            # Verifica se conectou.
+            if nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                log_inner "Wi-Fi conectado com sucesso na tentativa $_attempt"
+                break
+            fi
+            sleep 3
         done
         # Fallback: tenta conectar a primeira rede disponivel com senha salva.
         if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
             _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
-            [ -n "$_first_saved" ] && nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>/dev/null || true
+            if [ -n "$_first_saved" ]; then
+                _conn_result="$(nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>&1)"
+                log_inner "fallback connection up $_first_saved: ${_conn_result:-ok}"
+            fi
+        fi
+        # Fallback 2: tenta conectar diretamente por SSID (se houver redes salvas).
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+            _wifi_list="$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null | head -5)"
+            log_inner "wifi list para conexao direta: $_wifi_list"
         fi
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
@@ -1410,6 +1436,7 @@ fi
 (
     # Espera a inicializacao terminar antes de agir (evita falso positivo).
     sleep 20
+    _wmt_counter=0
     while true; do
         sleep 5
         # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
@@ -1442,10 +1469,25 @@ fi
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
         # Tenta reconectar se nao estiver conectado.
         if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
-            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>/dev/null || true
-            done
+            log_inner "watchdog: Wi-Fi desconectado; tentando reconectar"
+            rfkill unblock all 2>/dev/null || true
+            rfkill unblock wifi 2>/dev/null || true
+            ip link set "$WLAN_IF" up 2>/dev/null || true
+            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+            nmcli networking on 2>/dev/null || true
+            nmcli radio wifi on 2>/dev/null || true
             nmcli device wifi rescan 2>/dev/null || true
+            sleep 3
+            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
+                log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
+            done
+            # Fallback: tenta conectar a primeira rede salva.
+            if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
+                [ -n "$_first_saved" ] && nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>/dev/null || true
+            fi
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
@@ -1454,21 +1496,28 @@ fi
         done
         rfkill unblock wifi 2>/dev/null || true
         # Mata processos Android de Wi-Fi que possam ter reiniciado (zygote).
-        for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
-            if pgrep -x "$_awsvc" >/dev/null 2>&1; then
-                pkill -9 -x "$_awsvc" 2>/dev/null || true
-                log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
-            fi
-        done
+        # Apenas a cada 30s para evitar instabilidade.
+        if [ "$((_wmt_counter % 6))" = "0" ]; then
+            for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
+                if pgrep -x "$_awsvc" >/dev/null 2>&1; then
+                    pkill -9 -x "$_awsvc" 2>/dev/null || true
+                    log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
+                fi
+            done
+        fi
         # Re-trigger wmtWifi a cada ciclo (mantem Connsys ativo).
-        if [ -e /dev/wmtWifi ]; then
+        # Apenas uma vez a cada 30s, nao a cada 5s.
+        _wmt_counter=$((_wmt_counter + 1))
+        if [ "$((_wmt_counter % 6))" = "0" ] && [ -e /dev/wmtWifi ]; then
             echo 1 > /dev/wmtWifi 2>/dev/null || true
         fi
     done
 ) &
-# Keepalive rapido de Wi-Fi: roda a cada 3s para evitar que o chip entre em sleep.
+# Keepalive rapido de Wi-Fi: roda a cada 5s para manter a interface ativa.
+# NAO escreve em /dev/wmtWifi aqui (pode causar reset do chip).
+# NAO mata processos Android aqui (muito agressivo, causa instabilidade).
 (
-    sleep 10
+    sleep 15
     while true; do
         # Interface up.
         ip link set "$WLAN_IF" up 2>/dev/null || true
@@ -1479,13 +1528,7 @@ fi
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
         # rfkill unblock.
         rfkill unblock wifi 2>/dev/null || true
-        # Re-trigger wmtWifi.
-        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
-        # Mata Android Wi-Fi processes.
-        for _awsvc in wificond wlan_assistant; do
-            pgrep -x "$_awsvc" >/dev/null 2>&1 && pkill -9 -x "$_awsvc" 2>/dev/null || true
-        done
-        sleep 3
+        sleep 5
     done
 ) &
 log_inner "keepalive Wi-Fi rapido iniciado (3s)"
@@ -1711,9 +1754,9 @@ if command -v pipewire >/dev/null 2>&1; then
             _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
             _user_run "pactl set-sink-mute $_final_sink 0" >/dev/null 2>&1 || true
             _user_run "pactl suspend-sink $_final_sink 0" >/dev/null 2>&1 || true
-            # Tenta selecionar a porta do speaker, se existir.
-            _ports="$(_user_run "pactl list sinks" 2>/dev/null | grep -i 'Ports:' -A1 | head -5)"
-            _spk_port="$(_user_run "pactl list sinks" 2>/dev/null | grep -ioE 'analog-output-speaker|speaker' | head -1)"
+                # Tenta selecionar a porta do speaker, se existir.
+            _ports="$( _user_run "pactl list sinks" 2>/dev/null | grep -i 'Ports:' -A1 | head -5)"
+            _spk_port="$( _user_run "pactl list sinks" 2>/dev/null | grep -ioE 'analog-output-speaker|speaker|headphones' | head -1)"
             [ -n "$_spk_port" ] && _user_run "pactl set-sink-port $_final_sink $_spk_port" >/dev/null 2>&1 || true
             # Garante que o sink esta ativo (nao suspenso).
             _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
