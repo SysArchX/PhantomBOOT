@@ -368,12 +368,7 @@ private fun PhoshApp() {
             Spacer(Modifier.height(6.dp))
             StatusCard(status = status, phase = phase)
 
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(StatusGreen))
-                Spacer(Modifier.width(6.dp))
-                Text("Checkpoint salvo", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+
 
             if (phase == Phase.CHECKING) {
                 Spacer(Modifier.height(4.dp))
@@ -433,14 +428,6 @@ private fun PhoshApp() {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BottomAction(Icons.Rounded.SdStorage, "Importar", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
                     picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
-                }
-                BottomAction(Icons.Rounded.ContentCopy, "Checkpoint", true, modifier = Modifier.weight(1f)) {
-                    scope.launch {
-                        val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT checkpoint", report))
-                        android.widget.Toast.makeText(context, "Checkpoint salvo", android.widget.Toast.LENGTH_SHORT).show()
-                    }
                 }
                 BottomAction(Icons.Rounded.Terminal, "Logs", phase != Phase.LAUNCHING, modifier = Modifier.weight(1f)) {
                     scope.launch {
