@@ -557,12 +557,14 @@ object RootManager {
     fun collectReport(): String {
         val cmd = buildString {
             append("echo '===== boot.log ====='\n")
-            append("tail -n 400 ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
+            append("cat ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
             append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt nm.log wpa.log wifi-diag.txt ucm.log pipewire.log wireplumber.log; do\n")
-            append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; tail -n 400 ${q(RUN_DIR)}/\$f; fi\n")
+            append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; cat ${q(RUN_DIR)}/\$f; fi\n")
             append("done\n")
             append("echo '===== dmesg ====='\n")
-            append("dmesg 2>/dev/null | tail -n 100 || true\n")
+            append("dmesg 2>/dev/null | tail -n 500 || true\n")
+            append("echo '===== logcat (app/android) ====='\n")
+            append("/system/bin/logcat -d -t 400 2>/dev/null || true\n")
         }
         return Shell.cmd(cmd).exec().getOut().joinToString("\n")
     }
