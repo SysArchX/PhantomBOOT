@@ -369,6 +369,12 @@ for _wsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy;
     start "$_wsvc" 2>/dev/null || true
 done
 log "servicos Wi-Fi do Android religados"
+# Reativa o radio Wi-Fi no Android (evita voltar com Wi-Fi desligado).
+sleep 2
+svc wifi enable 2>/dev/null || true
+cmd wifi set-wifi-enabled enabled 2>/dev/null || true
+settings put global wifi_on 1 2>/dev/null || true
+log "Wi-Fi reativado no Android"
 
 sleep 1
 
