@@ -4,6 +4,9 @@
 # nativo em DRM/KMS. O Android (zygote/surfaceflinger/hwcomposer) e parado
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
+# Versao do script (lida pelo app para confirmar atualizacao):
+# SCRIPT_VERSION=2.1.0
+#
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
 
@@ -1073,6 +1076,33 @@ else
     fi
 fi
 
+# Polkit: necessario para o Phosh/NM autorizar acoes (quick settings de Wi-Fi etc.).
+# Sem logind, o usuario nao e considerado "ativo" e as acoes falham silenciosamente.
+# Inicia o polkitd (se existir) e aplica regra permissiva para NetworkManager.
+_POLKITD=""
+if command -v polkitd >/dev/null 2>&1; then _POLKITD="$(command -v polkitd)"; fi
+if [ -z "$_POLKITD" ] && [ -x /usr/lib/polkit-1/polkitd ]; then _POLKITD="/usr/lib/polkit-1/polkitd"; fi
+if [ -n "$_POLKITD" ]; then
+    "$_POLKITD" --no-debug >/var/log/polkitd.log 2>&1 &
+    sleep 1
+    log_inner "polkitd iniciado: $_POLKITD"
+else
+    log_inner "aviso: polkitd ausente; quick settings podem nao funcionar"
+fi
+mkdir -p /etc/polkit-1/rules.d 2>/dev/null || true
+cat > /etc/polkit-1/rules.d/99-phoshdualboot.rules <<'POLKIT'
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager") === 0) {
+        return polkit.Result.YES;
+    }
+    if (action.id.indexOf("org.freedesktop.login1") === 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+POLKIT
+log_inner "polkit: regra permissiva para NetworkManager aplicada"
+
 # Phosh-only: sem fake-logind (KDE/Plasma removido).
 
 # Wi-Fi dentro do chroot: wpa_supplicant + NetworkManager (para o Phosh listar/conectar redes).
@@ -1250,41 +1280,28 @@ else
     fi
 fi
 # Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
+# IMPORTANTE: NAO resetar o chip MediaTek aqui. O reset anterior (echo 0/1 em
+# /dev/wmtWifi) disparava falsamente (NO-CARRIER e normal quando desconectado)
+# e matava o Wi-Fi de vez. Apenas recuperacao suave.
 (
+    # Espera a inicializacao terminar antes de agir (evita falso positivo).
+    sleep 60
     while true; do
         sleep 10
-        if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
-            log_inner "watchdog: NetworkManager caiu; reiniciando"
-            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
-            sleep 2
-            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-            nmcli radio wifi on 2>/dev/null || true
-            nmcli networking on 2>/dev/null || true
+        # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
+        if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
+            log_inner "watchdog: $WLAN_IF ausente em /sys/class/net (sem reset de chip)"
+            sleep 10
+            continue
         fi
-        # Se wlan0 caiu/sumiu (admin down), reset do chip MediaTek e reinicio do NM.
-        # (nao resetar so por falta de carrier/conexao; isso matava toda tentativa de conexao)
-        # Verifica a flag UP entre <...> de forma compativel com busybox (sem \b).
-        _wflags="$(ip link show "$WLAN_IF" 2>/dev/null | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
-        case ",$_wflags," in
-            *,UP,*) _wadmin_up=1 ;;
-            *) _wadmin_up=0 ;;
-        esac
-        if [ "$_wadmin_up" != "1" ]; then
-            log_inner "watchdog: $WLAN_IF down; resetando chip MediaTek"
-            echo 0 > /dev/wmtWifi 2>/dev/null || true
-            sleep 0.5
-            echo 1 > /dev/wmtWifi 2>/dev/null || true
-            sleep 1
+        if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
+            log_inner "watchdog: NetworkManager caiu; reiniciando (suave)"
             rfkill unblock all 2>/dev/null || true
             rfkill unblock wifi 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
             iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
-            pkill -x NetworkManager 2>/dev/null || true
-            sleep 1
-            if [ -x /usr/sbin/NetworkManager ]; then
-                stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
-            fi
-            sleep 2
+            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
+            sleep 3
             nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
             nmcli radio wifi on 2>/dev/null || true
             nmcli networking on 2>/dev/null || true
@@ -1295,10 +1312,16 @@ fi
                 /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >>/tmp/run-out/wpa.log 2>&1 &
             fi
         fi
+        # Manutencao suave: interface up, power_save off, runtime PM on.
+        # NAO resetar o chip (wmtWifi) - isso mata o Wi-Fi.
         ip link set "$WLAN_IF" up 2>/dev/null || true
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
+        for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
+            [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
+        done
+        rfkill unblock wifi 2>/dev/null || true
     done
 ) &
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
@@ -1322,6 +1345,13 @@ if command -v dbus-daemon >/dev/null 2>&1; then
     sleep 0.5
     [ -S "$BUS_PATH" ] && log_inner "dbus de sessao do user pronto (pid $(sed -n '2p' /run/user/1000/dbus-session.txt 2>/dev/null))" || log_inner "aviso: dbus de sessao nao criou $BUS_PATH"
 fi
+# gnome-settings-daemon (opcional): melhora quick settings de brilho/volume etc.
+for _gsd in gnome-settings-daemon gsd-media-keys gsd-power gsd-xsettings gsd-color gsd-keyboard; do
+    if command -v "$_gsd" >/dev/null 2>&1; then
+        _user_run "nohup $_gsd >/tmp/run-out/$_gsd.log 2>&1 &" 2>/dev/null || true
+        log_inner "gsd iniciado: $_gsd"
+    fi
+done
 _user_run() {
     su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus USER=user LOGNAME=user; $1" 2>/dev/null
 }
