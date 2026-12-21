@@ -11,7 +11,7 @@ melhorar o atraso de ~0,5 s na UI, e consertar Wi-Fi e áudio.
 - O Phosh assume diretamente /dev/dri/card0 via WLR_BACKENDS=drm,libinput.
 - A One UI é parada (zygote opcional, surfaceflinger, hwcomposer) para liberar o DRM Master.
 - Retorno ao Android: segurar Volume + e Volume − por 5 s, ou sair da sessão Phosh.
-- Versão atual: 1.1.29 (versionCode 41). APK: PhantomBOOT-1.1.29.apk.
+- Versão atual: 1.1.71 (versionCode 83). APK: PhantomBOOT-1.1.71.apk.
 - Repositório: https://github.com/SysArchX/PhantomBOOT (release v1.1.29 publicada, Latest).
 
 ## 2. Hardware / software relevante

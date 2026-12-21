@@ -152,6 +152,14 @@ log "imagem: $IMG"
 
 mkdir -p "$BASE" "$RUN_DIR" || die "nao foi possivel criar $RUN_DIR"
 chmod 1777 "$RUN_DIR" 2>/dev/null || true
+# Checkpoint de segurança: backup de scripts/configs conhecidos como bons.
+_CHK="$BASE/checkpoint_backup"
+mkdir -p "$_CHK" 2>/dev/null || true
+for _f in "$BASE/scripts/enter_phosh.sh" "$BASE/scripts/exit_phosh.sh" "$BASE/scripts/phosh_diag.sh"; do
+    [ -f "$_f" ] && cp -f "$_f" "$_CHK/" 2>/dev/null || true
+done
+cp -f "$IMG" "$_CHK/debian-phosh.img.bak" 2>/dev/null || true
+log "checkpoint de segurança salvo em $_CHK"
 
 # Lock contra duas sessoes simultaneas. Lock de processo morto e reciclado.
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
@@ -738,6 +746,11 @@ REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-49ae688e43baec746d5e939d7667bdef}"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
 REPORT_DIR=/tmp/phosh-report
 mkdir -p "$REPORT_DIR" /var/log /run
+# Limpeza de pacotes residuais de testes anteriores.
+if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y foot konsole sxmo-utils sway waybar wofi lisgd wvkbd plasma-mobile kwin-wayland >/tmp/run-out/pkg-purge.log 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >>/tmp/run-out/pkg-purge.log 2>&1 || true
+fi
 
 upload_file() {
     _uf="$1"; _un="$2"
@@ -1147,6 +1160,11 @@ wifi.powersave=2
 match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
+cat > /etc/NetworkManager/conf.d/99-mediatek-fix.conf <<NMFIX
+[device]
+wifi.scan-rand-mac-address=no
+wifi.cloned-mac-address=preserve
+NMFIX
 # Preserva perfis salvos; remove apenas perfis com interface errada.
 for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
     [ -e "$_nc" ] || continue
@@ -1225,6 +1243,24 @@ else
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
+# Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
+(
+    while true; do
+        sleep 15
+        if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
+            log_inner "watchdog: NetworkManager caiu; reiniciando"
+            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
+        fi
+        if [ -x /usr/sbin/wpa_supplicant ] && pgrep -x NetworkManager >/dev/null 2>&1; then
+            if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
+                log_inner "watchdog: wpa_supplicant caiu; reiniciando"
+                /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >>/tmp/run-out/wpa.log 2>&1 &
+            fi
+        fi
+        ip link set "$WLAN_IF" up 2>/dev/null || true
+        iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+    done
+) &
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
@@ -1444,13 +1480,8 @@ PHOCMODE
     chmod 0644 /etc/phosh/phoc.ini 2>/dev/null || true
     log_inner "phoc.ini: /etc/phosh/phoc.ini mode=$_pmode scale=$_pscale"
 }
-if printf '%s\n' "$_DSI_MODES" | grep -qx '720x1560'; then
-    log_inner "720x1560 aceito pelo driver DRM; usando scale=1.5"
-    set_phoc_mode "720x1560@60Hz" "1.5"
-else
-    log_inner "720x1560 nao existe no DRM; usando 1080x2340@60Hz scale=1.5 (area logica ~720x1560)"
-    set_phoc_mode "1080x2340@60Hz" "1.5"
-fi
+# Escala 3.0 (300%) a 90Hz: elimina visual minúsculo e baixo FPS.
+set_phoc_mode "1080x2340@90Hz" "3.0"
 # Backlight no maximo: o Android pode deixar o painel dimmed ao parar a UI.
 for _bl in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
     [ -e "$_bl" ] || continue
@@ -1459,17 +1490,23 @@ for _bl in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brigh
 done
 log_inner "backlight ajustado para o maximo"
 
-# CSS para o notch: empurra o painel para baixo da camera frontal.
+# CSS para o notch: empurra a barra inteira para baixo do notch central e margem segura nos cantos.
+cat > /etc/gtk-3.0/gtk.css <<'GTKCSS'
+phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
+* { box-shadow: none; text-shadow: none; }
+window, dialog { border-radius: 0; }
+GTKCSS
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 56px; min-height: 32px; }
+phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
-phosh-top-panel { padding-top: 56px; min-height: 32px; }
+phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
+mkdir -p /etc/gtk-3.0 2>/dev/null || true
 chown 1000:1000 /home/user/.config/gtk-3.0/gtk.css /home/user/.config/gtk-4.0/gtk.css 2>/dev/null || true
 
 # Desliga o apagamento/bloqueio automatico da tela no Phosh (idle-delay=0).
