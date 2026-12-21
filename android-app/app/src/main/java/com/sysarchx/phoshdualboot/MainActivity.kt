@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
@@ -407,9 +408,6 @@ private fun PhoshApp() {
             AnimatedVisibility(visible = launchError != null) {
                 BannerCard(Icons.Rounded.Error, "Atenção", launchError ?: "", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
             }
-            AnimatedVisibility(visible = updateResultMsg != null) {
-                BannerCard(Icons.Rounded.Update, "Atualização", updateResultMsg ?: "", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-            }
 
             AnimatedVisibility(visible = phase == Phase.LAUNCHING) {
                 Surface(
@@ -466,10 +464,12 @@ private fun PhoshApp() {
                 picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
             }
             Spacer(Modifier.height(8.dp))
-            ActionCard(Icons.Rounded.Visibility, "Ver log", "Diagnóstico completo do boot", phase != Phase.LAUNCHING) {
+            ActionCard(Icons.Rounded.ContentCopy, "Copiar log completo", "Copia o diagnóstico para a área de transferência", phase != Phase.LAUNCHING) {
                 scope.launch {
-                    logText = withContext(Dispatchers.IO) { RootManager.collectReport() }
-                    showLog = true
+                    val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT log", report))
+                    android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
 
