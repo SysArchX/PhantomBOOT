@@ -361,8 +361,8 @@ private fun PhoshApp() {
                         )
                     }
                 }
-                FilledTonalIconButton(onClick = { refresh(true) }, enabled = phase != Phase.CHECKING && !importing) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar")
+                FilledTonalIconButton(onClick = { refresh(true); checkUpdate(true) }, enabled = phase != Phase.CHECKING && !importing) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Atualizar tudo")
                 }
             }
 
@@ -472,10 +472,7 @@ private fun PhoshApp() {
                     showLog = true
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            ActionCard(Icons.Rounded.Refresh, "Reinstalar scripts", "Atualiza scripts e binários no dispositivo", phase != Phase.LAUNCHING && !importing) {
-                refresh(true)
-            }
+
 
             Spacer(Modifier.height(20.dp))
             EmergencyHint()
