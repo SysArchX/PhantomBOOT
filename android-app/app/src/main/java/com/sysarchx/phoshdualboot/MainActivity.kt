@@ -474,9 +474,6 @@ private fun PhoshApp() {
             }
 
 
-            Spacer(Modifier.height(6.dp))
-            EmergencyHint()
-            Spacer(Modifier.height(6.dp))
         }
 
         if (showConfirm) {
@@ -999,20 +996,6 @@ private fun EnvCard(title: String, subtitle: String, selected: Boolean, modifier
     }
 }
 
-@Composable
-private fun EmergencyHint() {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
-        Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text("Retorno de emergência", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(2.dp))
-                Text("Segure Volume + e Volume − por 5 segundos para voltar ao Android.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
-            }
-        }
-    }
-}
 
 @Composable
 private fun ImportDialog(
