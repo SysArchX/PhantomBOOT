@@ -903,8 +903,13 @@ if [ -n "$UDEVD_BIN" ]; then
         sleep 0.1
         _uu=$((_uu + 1))
     done
-    log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l) sound_db=$( [ -s /run/udev/data/+sound:card0 ] && echo ok || echo ausente )"
-    if [ -s /var/log/udevd.log ]; then
+    _un=0
+    while [ "$_un" -lt 20 ]; do
+        [ -n "$(ls /run/udev/data/n* 2>/dev/null)" ] && break
+        sleep 0.1
+        _un=$((_un + 1))
+    done
+    log_inner "udevd: control=$( [ -S /run/udev/control ] && echo ok || echo ausente ) tags_input=$(ls /run/udev/data/c13:* 2>/dev/null | wc -l) sound_db=$( [ -s /run/udev/data/+sound:card0 ] && echo ok || echo ausente ) net_db=$( [ -n "$(ls /run/udev/data/n* 2>/dev/null)" ] && echo ok || echo ausente )"
     if [ -s /var/log/udevd.log ]; then
         tail -5 /var/log/udevd.log 2>/dev/null | while IFS= read -r _l; do log_inner "udevd.log: $_l"; done
     fi
@@ -1553,6 +1558,9 @@ cp -f /var/log/ucm.log /tmp/run-out/ucm.log 2>/dev/null || true
 cp -f /var/log/pipewire*.log /tmp/run-out/ 2>/dev/null || true
 cp -f /var/log/seatd.log /tmp/run-out/seatd.log 2>/dev/null || true
 [ -f /tmp/run-out/wifi-diag.txt ] || true
+# Consolida os logs principais em um unico arquivo persistente (RUN_DIR),
+# para o diagnostico sobreviver ao retorno ao Android.
+"$SCRIPT_DIR/phosh_diag.sh" >/dev/null 2>&1 || true
 send_report "final"
 
 kill "$SEATD_PID" 2>/dev/null || true
