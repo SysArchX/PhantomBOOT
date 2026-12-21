@@ -155,45 +155,142 @@ object RootManager {
     /** Importa redes Wi-Fi salvas no Android (via root). */
     fun importAndroidWifiNetworks(): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido.")
-        // Tenta ler o WifiConfigStore.xml (Android 10+)
-        val xmlPaths = listOf(
+        val networks = mutableListOf<Pair<String, String>>()
+        val seenSsids = mutableSetOf<String>()
+        val debug = mutableListOf<String>()
+
+        fun decodeXml(raw: String): String {
+            var s = raw.trim()
+            // Remove surrounding &quot; if present
+            while (s.startsWith("&quot;") && s.endsWith("&quot;")) {
+                s = s.removePrefix("&quot;").removeSuffix("&quot;")
+            }
+            s = s.replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&apos;", "'")
+            s = s.trim()
+            // Remove surrounding quotes
+            if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+                s = s.substring(1, s.length - 1)
+            }
+            return s
+        }
+
+        fun addNetwork(ssid: String, psk: String) {
+            val cleanSsid = ssid.trim()
+            if (cleanSsid.isBlank()) return
+            if (cleanSsid in seenSsids) return
+            // Skip SSIDs with pipe (breaks wifi.conf format)
+            if (cleanSsid.contains("|")) return
+            networks.add(Pair(cleanSsid, psk.trim()))
+            seenSsids.add(cleanSsid)
+        }
+
+        // 1. Find all WifiConfigStore.xml files
+        val xmlPaths = mutableListOf<String>()
+        xmlPaths.addAll(listOf(
             "/data/misc/apexdata/com.android.wifi/WifiConfigStore.xml",
             "/data/misc/wifi/WifiConfigStore.xml",
-        )
-        var found = false
-        val networks = mutableListOf<Pair<String, String>>()
+            "/data/misc_ce/0/wifi/WifiConfigStore.xml",
+            "/data/user/0/com.android.providers.settings/databases/wifi.db",
+        ))
+        try {
+            val findOut = Shell.cmd("find /data -name 'WifiConfigStore.xml' 2>/dev/null || true").exec().getOut()
+            for (line in findOut) {
+                val p = line.trim()
+                if (p.isNotBlank() && p !in xmlPaths) xmlPaths.add(p)
+            }
+        } catch (_: Throwable) { }
+        debug.add("xmlPaths=${xmlPaths.size}")
+
+        var filesFound = 0
         for (xmlPath in xmlPaths) {
             val exists = Shell.cmd("[ -f ${q(xmlPath)} ] && echo yes").exec().getOut().any { it.trim() == "yes" }
             if (!exists) continue
-            // Extrai SSID e PSK do XML usando grep/sed
+            filesFound++
             val content = Shell.cmd("cat ${q(xmlPath)} 2>/dev/null || true").exec().getOut().joinToString("\n")
-            // Parse simples: procura por <string name="SSID"> e <string name="PreSharedKey">
-            // Formato do WifiConfigStore.xml: <WifiConfiguration> com <string name="SSID">&quot;nome&quot;</string>
-            val ssidRegex = Regex("""<string name="SSID">&quot;([^&]+)&quot;</string>""")
-            val pskRegex = Regex("""<string name="PreSharedKey">&quot;([^&]+)&quot;</string>""")
-            val ssids = ssidRegex.findAll(content).map { it.groupValues[1] }.toList()
-            val psks = pskRegex.findAll(content).map { it.groupValues[1] }.toList()
-            for (i in ssids.indices) {
-                val ssid = ssids[i]
-                val psk = psks.getOrElse(i) { "" }
-                if (ssid.isNotBlank()) {
-                    networks.add(Pair(ssid, psk))
-                    found = true
+            if (content.isBlank()) continue
+            debug.add("$xmlPath size=${content.length}")
+
+            // Parse per <Network> block
+            val networkBlocks = Regex("""<Network>(.*?)</Network>""", RegexOption.DOT_MATCHES_ALL).findAll(content)
+            var parsedAny = false
+            for (netBlock in networkBlocks) {
+                val block = netBlock.groupValues[1]
+                val ssidMatch = Regex("""<string name="SSID">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL).find(block)
+                val rawSsid = ssidMatch?.groupValues?.get(1)?.trim()
+                if (rawSsid.isNullOrBlank()) continue
+                // Check for null SSID
+                if (rawSsid.contains("<null")) continue
+                val ssid = decodeXml(rawSsid)
+                if (ssid.isBlank()) continue
+
+                val pskMatch = Regex("""<string name="PreSharedKey">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL).find(block)
+                val rawPsk = pskMatch?.groupValues?.get(1)?.trim()
+                val psk = if (rawPsk.isNullOrBlank() || rawPsk.contains("<null")) "" else decodeXml(rawPsk)
+
+                addNetwork(ssid, psk)
+                parsedAny = true
+            }
+
+            // If no <Network> blocks, try <WifiConfiguration> blocks
+            if (!parsedAny) {
+                val cfgBlocks = Regex("""<WifiConfiguration>(.*?)</WifiConfiguration>""", RegexOption.DOT_MATCHES_ALL).findAll(content)
+                for (cfgBlock in cfgBlocks) {
+                    val block = cfgBlock.groupValues[1]
+                    val ssidMatch = Regex("""<string name="SSID">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL).find(block)
+                    val rawSsid = ssidMatch?.groupValues?.get(1)?.trim()
+                    if (rawSsid.isNullOrBlank() || rawSsid.contains("<null")) continue
+                    val ssid = decodeXml(rawSsid)
+                    if (ssid.isBlank()) continue
+
+                    val pskMatch = Regex("""<string name="PreSharedKey">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL).find(block)
+                    val rawPsk = pskMatch?.groupValues?.get(1)?.trim()
+                    val psk = if (rawPsk.isNullOrBlank() || rawPsk.contains("<null")) "" else decodeXml(rawPsk)
+
+                    addNetwork(ssid, psk)
+                    parsedAny = true
                 }
             }
-            if (found) break
+
+            // Last resort: global regex on entire content (old behavior but per-pair)
+            if (!parsedAny) {
+                val ssidRegex = Regex("""<string name="SSID">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL)
+                val pskRegex = Regex("""<string name="PreSharedKey">\s*(.*?)\s*</string>""", RegexOption.DOT_MATCHES_ALL)
+                val ssids = ssidRegex.findAll(content).map { it.groupValues[1].trim() }.toList()
+                val psks = pskRegex.findAll(content).map { it.groupValues[1].trim() }.toList()
+                for (i in ssids.indices) {
+                    val rawSsid = ssids[i]
+                    if (rawSsid.contains("<null")) continue
+                    val ssid = decodeXml(rawSsid)
+                    if (ssid.isBlank()) continue
+                    val rawPsk = psks.getOrElse(i) { "" }
+                    val psk = if (rawPsk.contains("<null") || rawPsk.isBlank()) "" else decodeXml(rawPsk)
+                    addNetwork(ssid, psk)
+                }
+            }
         }
-        // Fallback: wpa_supplicant.conf
-        if (!found) {
-            val wpaPaths = listOf(
+        debug.add("networks after xml=$networks.size")
+
+        // 2. Fallback: wpa_supplicant.conf
+        if (networks.isEmpty()) {
+            val wpaPaths = mutableListOf(
                 "/data/misc/wifi/wpa_supplicant.conf",
                 "/data/misc/wifi/sockets/wpa_supplicant.conf",
             )
+            try {
+                val findOut = Shell.cmd("find /data -name 'wpa_supplicant.conf' 2>/dev/null || true").exec().getOut()
+                for (line in findOut) {
+                    val p = line.trim()
+                    if (p.isNotBlank() && p !in wpaPaths) wpaPaths.add(p)
+                }
+            } catch (_: Throwable) { }
             for (wpaPath in wpaPaths) {
                 val exists = Shell.cmd("[ -f ${q(wpaPath)} ] && echo yes").exec().getOut().any { it.trim() == "yes" }
                 if (!exists) continue
                 val content = Shell.cmd("cat ${q(wpaPath)} 2>/dev/null || true").exec().getOut().joinToString("\n")
-                // Parse network blocks
                 val networkBlocks = Regex("""network=\{[^}]*\}""", RegexOption.DOT_MATCHES_ALL).findAll(content)
                 for (block in networkBlocks) {
                     val text = block.value
@@ -201,17 +298,32 @@ object RootManager {
                     val pskMatch = Regex("""psk="([^"]*)""").find(text)
                     val ssid = ssidMatch?.groupValues?.get(1) ?: ""
                     val psk = pskMatch?.groupValues?.get(1) ?: ""
-                    if (ssid.isNotBlank()) {
-                        networks.add(Pair(ssid, psk))
-                        found = true
-                    }
+                    addNetwork(ssid, psk)
                 }
-                if (found) break
+                if (networks.isNotEmpty()) break
             }
         }
-        if (!found || networks.isEmpty()) {
-            return Pair(false, "Nenhuma rede Wi-Fi salva encontrada no Android.")
+        debug.add("networks after wpa=$networks.size")
+
+        // 3. Try dumpsys wifi (may contain SSIDs but usually not passwords)
+        if (networks.isEmpty()) {
+            try {
+                val dump = Shell.cmd("dumpsys wifi 2>/dev/null | grep -i 'SSID:' | head -50 || true").exec().getOut().joinToString("\n")
+                val ssidRegex = Regex("""SSID:\s*"?([^"]+)"?""")
+                for (m in ssidRegex.findAll(dump)) {
+                    val ssid = m.groupValues[1].trim()
+                    if (ssid.isNotBlank() && ssid != "<unknown ssid>") {
+                        addNetwork(ssid, "")
+                    }
+                }
+            } catch (_: Throwable) { }
         }
+        debug.add("networks after dumpsys=$networks.size")
+
+        if (networks.isEmpty()) {
+            return Pair(false, "Nenhuma rede encontrada. Debug: ${debug.joinToString("; ")}")
+        }
+
         // Escreve as redes no wifi.conf
         val builder = StringBuilder()
         for ((ssid, psk) in networks) {
@@ -221,7 +333,7 @@ object RootManager {
         val result = Shell.cmd(cmd).exec()
         val output = (result.out + result.err).joinToString("\n")
         return if (result.isSuccess && output.contains("WIFI_IMPORTED")) {
-            Pair(true, "${networks.size} rede(s) importada(s).")
+            Pair(true, "${networks.size} rede(s) importada(s). Debug: ${debug.joinToString("; ")}")
         } else {
             Pair(false, output.ifBlank { "Falha ao salvar redes importadas." })
         }
