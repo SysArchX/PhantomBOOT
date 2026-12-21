@@ -160,6 +160,8 @@ apt-get install -y --no-install-recommends \
     libpam-elogind \
     gnome-keyring \
     libpam-gnome-keyring \
+    locales \
+    squeekboard \
     rfkill \
     iproute2 \
     firmware-mediatek \
@@ -183,6 +185,14 @@ if ! getent passwd user >/dev/null; then
 fi
 
 usermod -aG video,input,render,audio,netdev user
+
+# Gera locale pt_BR.UTF-8.
+if [ -f /etc/locale.gen ]; then
+    sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
+    grep -q '^pt_BR.UTF-8' /etc/locale.gen 2>/dev/null || echo 'pt_BR.UTF-8 UTF-8' >> /etc/locale.gen
+    locale-gen 2>/dev/null || true
+fi
+echo 'LANG=pt_BR.UTF-8' > /etc/default/locale 2>/dev/null || true
 
 echo "[chroot] grupos do usuario:"
 id user

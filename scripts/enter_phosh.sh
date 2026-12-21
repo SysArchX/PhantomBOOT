@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.3.1
+# SCRIPT_VERSION=2.4.1
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -740,7 +740,9 @@ cat > "$MNT/tmp/phosh-inner.sh" <<'INNER_EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
-export LANG=C.UTF-8
+export LANG=pt_BR.UTF-8
+export LC_ALL=pt_BR.UTF-8
+export LANGUAGE=pt_BR:pt:en
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
@@ -827,6 +829,25 @@ exec "$@"
 EOF_SC
 chmod 0755 /usr/local/bin/systemd-cat
 log_inner "systemd-cat resolvido para: $(command -v systemd-cat 2>/dev/null || echo nenhum)"
+
+# Idioma padrao: portugues (pt_BR.UTF-8).
+if command -v locale-gen >/dev/null 2>&1; then
+    if ! locale -a 2>/dev/null | grep -qi 'pt_BR'; then
+        echo 'pt_BR.UTF-8 UTF-8' > /etc/locale.gen 2>/dev/null || true
+        locale-gen >/tmp/run-out/locale-gen.log 2>&1 || true
+        log_inner "locale-gen pt_BR executado"
+    fi
+fi
+# Define locale padrao do sistema.
+if [ -f /etc/default/locale ]; then
+    sed -i 's/^LANG=.*/LANG=pt_BR.UTF-8/' /etc/default/locale 2>/dev/null || true
+    grep -q '^LANG=' /etc/default/locale 2>/dev/null || echo 'LANG=pt_BR.UTF-8' >> /etc/default/locale
+else
+    echo 'LANG=pt_BR.UTF-8' > /etc/default/locale 2>/dev/null || true
+fi
+export LANG=pt_BR.UTF-8
+export LC_ALL=pt_BR.UTF-8
+log_inner "locale: $(locale 2>/dev/null | tr '\n' ' ')"
 
 # Quando nao ha --mount-proc, garante /proc util dentro do PID namespace.
 if [ "${PHOSH_IN_PIDNS:-0}" = "1" ]; then
@@ -1326,7 +1347,16 @@ if [ -x /usr/sbin/NetworkManager ]; then
         log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
         log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
         # Ativa as conexoes pre-configuradas (autoconnect).
-        nmcli connection up wifi_1 ifname "$WLAN_IF" 2>/dev/null || true
+        # Tenta todas as conexoes wifi_N, nao apenas wifi_1.
+        for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+            nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>/dev/null || true
+            sleep 1
+        done
+        # Fallback: tenta conectar a primeira rede disponivel com senha salva.
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+            _first_saved="$(nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | head -1 | cut -d: -f1)"
+            [ -n "$_first_saved" ] && nmcli connection up "$_first_saved" ifname "$WLAN_IF" 2>/dev/null || true
+        fi
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
             log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
@@ -1379,9 +1409,9 @@ fi
 # e matava o Wi-Fi de vez. Apenas recuperacao suave.
 (
     # Espera a inicializacao terminar antes de agir (evita falso positivo).
-    sleep 60
+    sleep 20
     while true; do
-        sleep 10
+        sleep 5
         # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
         if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
             log_inner "watchdog: $WLAN_IF ausente em /sys/class/net (sem reset de chip)"
@@ -1410,14 +1440,55 @@ fi
         # NAO resetar o chip (wmtWifi) - isso mata o Wi-Fi.
         ip link set "$WLAN_IF" up 2>/dev/null || true
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+        # Tenta reconectar se nao estiver conectado.
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>/dev/null || true
+            done
+            nmcli device wifi rescan 2>/dev/null || true
+        fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
         for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
             [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
         done
         rfkill unblock wifi 2>/dev/null || true
+        # Mata processos Android de Wi-Fi que possam ter reiniciado (zygote).
+        for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
+            if pgrep -x "$_awsvc" >/dev/null 2>&1; then
+                pkill -9 -x "$_awsvc" 2>/dev/null || true
+                log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
+            fi
+        done
+        # Re-trigger wmtWifi a cada ciclo (mantem Connsys ativo).
+        if [ -e /dev/wmtWifi ]; then
+            echo 1 > /dev/wmtWifi 2>/dev/null || true
+        fi
     done
 ) &
+# Keepalive rapido de Wi-Fi: roda a cada 3s para evitar que o chip entre em sleep.
+(
+    sleep 10
+    while true; do
+        # Interface up.
+        ip link set "$WLAN_IF" up 2>/dev/null || true
+        # Power save off.
+        iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+        # Runtime PM off.
+        _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+        [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
+        # rfkill unblock.
+        rfkill unblock wifi 2>/dev/null || true
+        # Re-trigger wmtWifi.
+        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
+        # Mata Android Wi-Fi processes.
+        for _awsvc in wificond wlan_assistant; do
+            pgrep -x "$_awsvc" >/dev/null 2>&1 && pkill -9 -x "$_awsvc" 2>/dev/null || true
+        done
+        sleep 3
+    done
+) &
+log_inner "keepalive Wi-Fi rapido iniciado (3s)"
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
@@ -1442,6 +1513,28 @@ fi
 _user_run() {
     su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus USER=user LOGNAME=user; $1" 2>/dev/null
 }
+# Teclado virtual: squeekboard (GNOME on-screen keyboard) com layout portugues.
+# Instala se ausente e configura o layout pt.
+if ! command -v squeekboard >/dev/null 2>&1; then
+    if [ ! -f /tmp/run-out/.squeekboard-tried ]; then
+        : > /tmp/run-out/.squeekboard-tried
+        if command -v apt-get >/dev/null 2>&1; then
+            log_inner "squeekboard ausente; tentando instalar via apt-get..."
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squeekboard >/tmp/run-out/squeekboard-install.log 2>&1 || true
+            if command -v squeekboard >/dev/null 2>&1; then
+                log_inner "squeekboard instalado: $(command -v squeekboard)"
+            else
+                log_inner "aviso: squeekboard nao pode ser instalado"
+            fi
+        fi
+    fi
+fi
+# Configura layout de teclado portugues no GNOME.
+if command -v gsettings >/dev/null 2>&1; then
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; gsettings set org.gnome.desktop.input-sources sources "[('"'"'xkb'"'"', '"'"'br'"'"')]"' >/dev/null 2>&1 || true
+    su -s /bin/sh user -c 'export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; gsettings set org.gnome.desktop.input-sources xkb-options "['"'"'terminate:ctrl_alt_bksp'"'"']"' >/dev/null 2>&1 || true
+    log_inner "teclado: layout pt_BR configurado"
+fi
 # gnome-settings-daemon (opcional): melhora quick settings de brilho/volume etc.
 # Verifica binarios em /usr/lib/gnome-settings-daemon/ tambem (Debian pode
 # instalar la em vez de /usr/bin/).
@@ -1466,14 +1559,8 @@ if command -v aplay >/dev/null 2>&1; then
 else
     log_inner "aviso: aplay ausente na imagem (alsa-utils nao instalado)"
 fi
-# UCM antes do pipewire.
-if command -v alsaucm >/dev/null 2>&1; then
-    alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
-    log_inner "alsaucm: HiFi/Speaker aplicado"
-else
-    log_inner "aviso: alsaucm ausente (alsa-utils nao instalado)"
-fi
-# Aplica dump do mixer ALSA, se existir.
+# Aplica dump do mixer ALSA primeiro (estado salvo), se existir.
+# NOTA: o alsa_state.txt pode ter configuracao errada; por isso UCM roda DEPOIS.
 if [ -f /data/local/linux/alsa_state.txt ]; then
     if command -v alsactl >/dev/null 2>&1; then
         alsactl -f /data/local/linux/alsa_state.txt restore >/tmp/run-out/alsactl-restore.log 2>&1 || true
@@ -1483,6 +1570,44 @@ if [ -f /data/local/linux/alsa_state.txt ]; then
     fi
 else
     log_inner "aviso: alsa_state.txt indisponivel; mixer segue padrao"
+fi
+# UCM depois do alsactl: garante que a configuracao UCM (speaker amp, routing)
+# sobrescreve o estado salvo, que pode ter sido capturado em estado errado.
+if command -v alsaucm >/dev/null 2>&1; then
+    alsaucm -c mt6789-mt6366 set _verb HiFi set _enadev Speaker >/var/log/ucm.log 2>&1 || true
+    log_inner "alsaucm: HiFi/Speaker aplicado (pos-restore)"
+    # Log do ucm para diagnostico.
+    cat /var/log/ucm.log 2>/dev/null | while IFS= read -r _l; do log_inner "ucm.log: $_l"; done
+else
+    log_inner "aviso: alsaucm ausente (alsa-utils nao instalado)"
+fi
+# Configuracao manual dos controles criticos do speaker (MediaTek MT6366).
+# Garante que o amplificador e o routing estejam ativos independente do UCM.
+if command -v amixer >/dev/null 2>&1; then
+    # Controles especificos do MediaTek MT6366.
+    for _ctl_name in 'Ext_Speaker_Amp Switch' 'LOL Mux' 'HPL Mux' 'HPR Mux' 'DAC In Mux' 'Headset Volume' 'ADDA_DL_CH1 DL1_CH1' 'ADDA_DL_CH2 DL1_CH2'; do
+        case "$_ctl_name" in
+            'Ext_Speaker_Amp Switch')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" on >/dev/null 2>&1 || true
+                ;;
+            'LOL Mux')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" Open >/dev/null 2>&1 || true
+                ;;
+            'HPL Mux'|'HPR Mux')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" 'LoudSPK Playback' >/dev/null 2>&1 || true
+                ;;
+            'DAC In Mux')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" 'Normal Path' >/dev/null 2>&1 || true
+                ;;
+            'Headset Volume')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" 10,10 >/dev/null 2>&1 || true
+                ;;
+            'ADDA_DL_CH1 DL1_CH1'|'ADDA_DL_CH2 DL1_CH2')
+                amixer -c "$_ACARD" cset "name='$_ctl_name'" on >/dev/null 2>&1 || true
+                ;;
+        esac
+    done
+    log_inner "audio: controles MediaTek configurados manualmente"
 fi
 # Unmute/volume dos controles do speaker (tenta apenas controles existentes).
 if command -v amixer >/dev/null 2>&1; then
@@ -1590,6 +1715,21 @@ if command -v pipewire >/dev/null 2>&1; then
             _ports="$(_user_run "pactl list sinks" 2>/dev/null | grep -i 'Ports:' -A1 | head -5)"
             _spk_port="$(_user_run "pactl list sinks" 2>/dev/null | grep -ioE 'analog-output-speaker|speaker' | head -1)"
             [ -n "$_spk_port" ] && _user_run "pactl set-sink-port $_final_sink $_spk_port" >/dev/null 2>&1 || true
+            # Garante que o sink esta ativo (nao suspenso).
+            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
+            sleep 0.5
+            # Teste de audio: toca um beep curto para verificar se o speaker funciona.
+            if command -v speaker-test >/dev/null 2>&1; then
+                _user_run "timeout 2 speaker-test -t sine -f 1000 -l 1 >/tmp/run-out/speaker-test.log 2>&1" || true
+                log_inner "audio: speaker-test executado (veja speaker-test.log)"
+            elif command -v aplay >/dev/null 2>&1; then
+                # Gera um beep via /dev/zero + aplay (fallback).
+                _user_run "(printf '\\x00' | head -c 4800; printf '\\xff' | head -c 4800) | aplay -f U8 -r 8000 -c 1 >/tmp/run-out/aplay-test.log 2>&1" || true
+                log_inner "audio: aplay test executado (veja aplay-test.log)"
+            fi
+            # Re-aplica volume apos o teste.
+            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
+            _user_run "pactl set-sink-mute $_final_sink 0" >/dev/null 2>&1 || true
         fi
         log_inner "audio: pactl=$(_user_run 'pactl list short sinks' | tr '\n' ' ')"
         log_inner "audio: default_sink=$(_user_run 'pactl get-default-sink' 2>/dev/null || echo '?')"
