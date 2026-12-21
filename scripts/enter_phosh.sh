@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.2.2
+# SCRIPT_VERSION=2.3.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1254,23 +1254,33 @@ wifi.scan-rand-mac-address=no
 wifi.cloned-mac-address=preserve
 NMFIX
 
-# Pre-configura a rede "Joao" para conexao automatica.
+# Configura redes Wi-Fi a partir do arquivo wifi.conf (gerado pelo app).
+# Formato: SSID|senha (uma por linha). Se o arquivo nao existir, nao configura.
 mkdir -p /etc/NetworkManager/system-connections 2>/dev/null || true
-cat > /etc/NetworkManager/system-connections/Joao.nmconnection <<NMCONN
+_WIFI_CONF=/data/local/linux/wifi.conf
+if [ -f "$_WIFI_CONF" ]; then
+    _WIFI_IDX=0
+    while IFS='|' read -r _WIFI_SSID _WIFI_PSK; do
+        [ -z "$_WIFI_SSID" ] && continue
+        _WIFI_IDX=$((_WIFI_IDX + 1))
+        _WIFI_UUID="a1b2c3d4-e5f6-7890-abcd-ef123456789$_WIFI_IDX"
+        _WIFI_FILE="/etc/NetworkManager/system-connections/wifi_${_WIFI_IDX}.nmconnection"
+        cat > "$_WIFI_FILE" <<NMCONN
 [connection]
-id=Joao
-uuid=12345678-1234-1234-1234-123456789abc
+id=wifi_${_WIFI_IDX}
+uuid=$_WIFI_UUID
 type=wifi
 autoconnect=true
 interface-name=$WLAN_IF
 
 [wifi]
 mode=infrastructure
-ssid=João
+ssid=$_WIFI_SSID
+powersave=2
 
 [wifi-security]
 key-mgmt=wpa-psk
-psk=jl123456
+psk=$_WIFI_PSK
 
 [ipv4]
 method=auto
@@ -1279,8 +1289,10 @@ method=auto
 addr-gen-mode=default
 method=auto
 NMCONN
-chmod 600 /etc/NetworkManager/system-connections/Joao.nmconnection 2>/dev/null || true
-log_inner "rede Wi-Fi pre-configurada: Joao (autoconnect)"
+        chmod 600 "$_WIFI_FILE" 2>/dev/null || true
+        log_inner "rede Wi-Fi pre-configurada: $_WIFI_SSID (autoconnect)"
+    done < "$_WIFI_CONF"
+fi
 # Preserva perfis salvos; remove apenas perfis com interface errada.
 for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
     [ -e "$_nc" ] || continue
@@ -1313,9 +1325,8 @@ if [ -x /usr/sbin/NetworkManager ]; then
         sleep 2
         log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
         log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
-        # Ativa a conexao pre-configurada "Joao" (autoconnect).
-        nmcli connection up Joao ifname "$WLAN_IF" 2>/dev/null || nmcli connection up Joao 2>/dev/null || true
-        log_inner "nmcli connection up Joao: $(nmcli connection show --active 2>&1 | grep -i Joao | tr '\n' ' ')"
+        # Ativa as conexoes pre-configuradas (autoconnect).
+        nmcli connection up wifi_1 ifname "$WLAN_IF" 2>/dev/null || true
         # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
         if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
             log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
@@ -1393,14 +1404,6 @@ fi
             if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
                 log_inner "watchdog: wpa_supplicant caiu; reiniciando"
                 /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >>/tmp/run-out/wpa.log 2>&1 &
-            fi
-        fi
-        # Reconexao automatica: se nao estiver conectado, tenta reconectar.
-        if pgrep -x NetworkManager >/dev/null 2>&1; then
-            _conn_state="$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep "^$WLAN_IF:" | cut -d: -f2)"
-            if [ -n "$_conn_state" ] && [ "$_conn_state" != "connected" ]; then
-                log_inner "watchdog: Wi-Fi desconectado (state=$_conn_state); tentando reconectar a Joao"
-                nmcli connection up Joao 2>/dev/null || true
             fi
         fi
         # Manutencao suave: interface up, power_save off, runtime PM on.
