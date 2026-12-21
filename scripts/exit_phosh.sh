@@ -411,4 +411,9 @@ for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
 done
 
 log "retorno ao Android concluido"
+# Restaura afinidade do framework (pode ter sido restrita aos nucleos 0-5).
+for _ap in $(pidof zygote zygote64 system_server 2>/dev/null); do
+    taskset -ap ff "$_ap" >/dev/null 2>&1 || true
+done
+
 exit 0
