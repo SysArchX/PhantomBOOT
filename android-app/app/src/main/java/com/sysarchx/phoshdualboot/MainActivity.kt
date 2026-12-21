@@ -334,11 +334,11 @@ private fun PhoshApp() {
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.Top,
         ) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(4.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -367,12 +367,12 @@ private fun PhoshApp() {
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(6.dp))
             StatusCard(status = status, phase = phase)
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(6.dp))
             SectionLabel("Ambiente gráfico")
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -394,7 +394,7 @@ private fun PhoshApp() {
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(6.dp))
 
             if (phase == Phase.CHECKING) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
@@ -402,7 +402,7 @@ private fun PhoshApp() {
                     Spacer(Modifier.width(12.dp))
                     Text("Verificando ambiente…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(6.dp))
             }
 
             AnimatedVisibility(visible = launchError != null) {
@@ -425,7 +425,7 @@ private fun PhoshApp() {
                         Spacer(Modifier.height(6.dp))
                         Text("A One UI pode ficar preta por alguns instantes enquanto o DRM/KMS é liberado.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
                         if (launchLog.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 launchLog.takeLast(700),
                                 fontFamily = FontFamily.Monospace,
@@ -441,7 +441,7 @@ private fun PhoshApp() {
             }
 
             SectionLabel("Ações")
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
 
             Button(
                 onClick = { showConfirm = true },
@@ -459,11 +459,11 @@ private fun PhoshApp() {
                 Text("Iniciar Sistema", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             ActionCard(Icons.Rounded.SdStorage, "Configurar / Importar", "Selecionar imagem .img ou .img.zst", phase == Phase.READY && !importing) {
                 picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             ActionCard(Icons.Rounded.ContentCopy, "Copiar log completo", "Copia o diagnóstico para a área de transferência", phase != Phase.LAUNCHING) {
                 scope.launch {
                     val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
@@ -474,9 +474,9 @@ private fun PhoshApp() {
             }
 
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(6.dp))
             EmergencyHint()
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(6.dp))
         }
 
         if (showConfirm) {
@@ -586,13 +586,13 @@ private fun PhoshApp() {
                     Column {
                         Text("Versão atual: $version", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (info != null && info.notes.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(4.dp))
                             Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                                 Text(info.notes.take(1500), fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                         if (info != null && info.size > 0) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text("Tamanho: ${formatBytes(info.size)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (updateBusy) {
@@ -612,7 +612,7 @@ private fun PhoshApp() {
                             )
                         }
                         updateDone?.let {
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 it,
                                 fontSize = 13.sp,
@@ -670,14 +670,14 @@ private fun PhoshApp() {
                 text = {
                     Column {
                         Text("Conexão remota da sua VPS solicitada. Confirmar?", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(rc.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                             Text(rc.command, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                         }
                         remoteResult?.let {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(it.take(500), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
@@ -706,14 +706,14 @@ private fun PhoshApp() {
                 text = {
                     Column {
                         Text(installPkgStage.ifBlank { "Processando…" }, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         if (installPkgProgress in 0f..1f) {
                             LinearProgressIndicator(progress = { installPkgProgress }, modifier = Modifier.fillMaxWidth())
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                         installPkgError?.let {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -741,13 +741,13 @@ private fun PhoshApp() {
                         style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, fontSize = 40.sp),
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         "v$version",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(6.dp))
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
                 }
             }
@@ -918,7 +918,7 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                     ok = status.imageFound,
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 StatusTile(
                     modifier = Modifier.weight(1f),
@@ -972,7 +972,7 @@ private fun StatusTile(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1061,7 +1061,7 @@ private fun ImportDialog(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(6.dp))
                 OutlinedButton(onClick = onPickAnother, enabled = !importing, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                     Text(if (selectedName == null) "Escolher arquivo" else "Trocar arquivo")
                 }
@@ -1101,7 +1101,7 @@ private fun ImportDialog(
                     OutlinedButton(onClick = { onAllocatedChange((allocatedGb + 8).coerceAtMost(128)) }, enabled = !importing && allocatedGb < 128, shape = RoundedCornerShape(12.dp)) { Text("+8 GB") }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 val freeText = if (freeBytes > 0) formatBytes(freeBytes) else "desconhecido"
                 Text("Livre em /data: $freeText", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (freeBytes > 0 && allocatedBytes > freeBytes) {
@@ -1110,9 +1110,9 @@ private fun ImportDialog(
                 }
 
                 if (importing || stage.isNotBlank()) {
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(stage.ifBlank { "Processando…" }, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     if (progress in 0f..1f) {
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         Spacer(Modifier.height(4.dp))
@@ -1123,13 +1123,13 @@ private fun ImportDialog(
                 }
 
                 if (error != null) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(6.dp))
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
                         Text(error, modifier = Modifier.padding(12.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer, lineHeight = 17.sp)
                     }
                 }
                 if (success != null) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(6.dp))
                     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                         Text(success, modifier = Modifier.padding(12.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer, lineHeight = 17.sp)
                     }
