@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.1.0
+# SCRIPT_VERSION=2.2.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1078,7 +1078,72 @@ fi
 
 # Polkit: necessario para o Phosh/NM autorizar acoes (quick settings de Wi-Fi etc.).
 # Sem logind, o usuario nao e considerado "ativo" e as acoes falham silenciosamente.
-# Inicia o polkitd (se existir) e aplica regra permissiva para NetworkManager.
+# IMPORTANTE: escrever as regras ANTES de iniciar o polkitd, senao o daemon
+# nao le as regras (carrega apenas no startup).
+mkdir -p /etc/polkit-1/rules.d 2>/dev/null || true
+cat > /etc/polkit-1/rules.d/99-phoshdualboot.rules <<'POLKIT'
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager") === 0) {
+        return polkit.Result.YES;
+    }
+    if (action.id.indexOf("org.freedesktop.login1") === 0) {
+        return polkit.Result.YES;
+    }
+    if (action.id.indexOf("org.freedesktop.PolicyKit1") === 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+POLKIT
+log_inner "polkit: regra permissiva para NetworkManager/login1 aplicada"
+
+# Tenta iniciar elogind/systemd-logind para rastreamento de sessao (necessario
+# para o polkit considerar o usuario ativo). Sem logind, as acoes do quick
+# settings falham silenciosamente mesmo com regra permissiva.
+_ELOGIND=""
+if command -v elogind >/dev/null 2>&1; then _ELOGIND="$(command -v elogind)"; fi
+if [ -z "$_ELOGIND" ] && [ -x /usr/lib/elogind/elogind ]; then _ELOGIND="/usr/lib/elogind/elogind"; fi
+if [ -z "$_ELOGIND" ] && [ -x /lib/systemd/systemd-logind ]; then _ELOGIND="/lib/systemd/systemd-logind"; fi
+if [ -z "$_ELOGIND" ] && [ -x /usr/lib/systemd/systemd-logind ]; then _ELOGIND="/usr/lib/systemd/systemd-logind"; fi
+if [ -n "$_ELOGIND" ]; then
+    "$_ELOGIND" >/var/log/elogind.log 2>&1 &
+    sleep 1
+    log_inner "elogind/logind iniciado: $_ELOGIND"
+else
+    # Tenta instalar elogind via apt (se rede disponivel).
+    if [ ! -f /tmp/run-out/.elogind-tried ]; then
+        : > /tmp/run-out/.elogind-tried
+        if command -v apt-get >/dev/null 2>&1; then
+            log_inner "elogind ausente; tentando instalar via apt-get..."
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends elogind >/tmp/run-out/elogind-install.log 2>&1 || true
+            if command -v elogind >/dev/null 2>&1; then
+                _ELOGIND="$(command -v elogind)"
+            elif [ -x /usr/lib/elogind/elogind ]; then
+                _ELOGIND="/usr/lib/elogind/elogind"
+            elif [ -x /lib/systemd/systemd-logind ]; then
+                _ELOGIND="/lib/systemd/systemd-logind"
+            fi
+            if [ -n "$_ELOGIND" ]; then
+                "$_ELOGIND" >/var/log/elogind.log 2>&1 &
+                sleep 1
+                log_inner "elogind/logind instalado e iniciado: $_ELOGIND"
+            else
+                log_inner "aviso: elogind nao pode ser instalado; quick settings podem falhar"
+            fi
+        fi
+    fi
+fi
+
+# Tenta registrar uma sessao do user no logind (se disponivel).
+if command -v loginctl >/dev/null 2>&1 && pgrep -x -f 'elogind|systemd-logind' >/dev/null 2>&1; then
+    # Cria uma sessao via dbus-run-session ou loginctl (best-effort).
+    loginctl enable-linger user 2>/dev/null || true
+    log_inner "logind: linger habilitado para user"
+fi
+
+# Adiciona o user aos grupos necessarios para rede/Wi-Fi.
+usermod -aG netdev,audio,video,input,render user 2>/dev/null || true
+
 _POLKITD=""
 if command -v polkitd >/dev/null 2>&1; then _POLKITD="$(command -v polkitd)"; fi
 if [ -z "$_POLKITD" ] && [ -x /usr/lib/polkit-1/polkitd ]; then _POLKITD="/usr/lib/polkit-1/polkitd"; fi
@@ -1089,19 +1154,6 @@ if [ -n "$_POLKITD" ]; then
 else
     log_inner "aviso: polkitd ausente; quick settings podem nao funcionar"
 fi
-mkdir -p /etc/polkit-1/rules.d 2>/dev/null || true
-cat > /etc/polkit-1/rules.d/99-phoshdualboot.rules <<'POLKIT'
-polkit.addRule(function(action, subject) {
-    if (action.id.indexOf("org.freedesktop.NetworkManager") === 0) {
-        return polkit.Result.YES;
-    }
-    if (action.id.indexOf("org.freedesktop.login1") === 0) {
-        return polkit.Result.YES;
-    }
-    return polkit.Result.NOT_HANDLED;
-});
-POLKIT
-log_inner "polkit: regra permissiva para NetworkManager aplicada"
 
 # Phosh-only: sem fake-logind (KDE/Plasma removido).
 
@@ -1345,16 +1397,21 @@ if command -v dbus-daemon >/dev/null 2>&1; then
     sleep 0.5
     [ -S "$BUS_PATH" ] && log_inner "dbus de sessao do user pronto (pid $(sed -n '2p' /run/user/1000/dbus-session.txt 2>/dev/null))" || log_inner "aviso: dbus de sessao nao criou $BUS_PATH"
 fi
-# gnome-settings-daemon (opcional): melhora quick settings de brilho/volume etc.
-for _gsd in gnome-settings-daemon gsd-media-keys gsd-power gsd-xsettings gsd-color gsd-keyboard; do
-    if command -v "$_gsd" >/dev/null 2>&1; then
-        _user_run "nohup $_gsd >/tmp/run-out/$_gsd.log 2>&1 &" 2>/dev/null || true
-        log_inner "gsd iniciado: $_gsd"
-    fi
-done
 _user_run() {
     su -s /bin/sh user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus USER=user LOGNAME=user; $1" 2>/dev/null
 }
+# gnome-settings-daemon (opcional): melhora quick settings de brilho/volume etc.
+# Verifica binarios em /usr/lib/gnome-settings-daemon/ tambem (Debian pode
+# instalar la em vez de /usr/bin/).
+for _gsd in gnome-settings-daemon gsd-media-keys gsd-power gsd-xsettings gsd-color gsd-keyboard gsd-rfkill gsd-network-manager; do
+    if command -v "$_gsd" >/dev/null 2>&1; then
+        _user_run "nohup $_gsd >/tmp/run-out/$_gsd.log 2>&1 &" 2>/dev/null || true
+        log_inner "gsd iniciado: $_gsd"
+    elif [ -x "/usr/lib/gnome-settings-daemon/$_gsd" ]; then
+        _user_run "nohup /usr/lib/gnome-settings-daemon/$_gsd >/tmp/run-out/$_gsd.log 2>&1 &" 2>/dev/null || true
+        log_inner "gsd iniciado: $_gsd (via /usr/lib)"
+    fi
+done
 # Detecta o cartao ALSA real (MT6366/mt6789).
 _ACARD="$(awk '/^[[:space:]]*[0-9]+[[:space:]]+\[/{print $1; exit}' /proc/asound/cards 2>/dev/null || true)"
 if [ -z "$_ACARD" ]; then
