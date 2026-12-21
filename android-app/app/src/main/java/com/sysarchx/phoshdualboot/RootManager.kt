@@ -509,7 +509,7 @@ object RootManager {
         val cmd = buildString {
             append("echo '===== boot.log ====='\n")
             append("tail -n 400 ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
-            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt; do\n")
+            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt nm.log wpa.log wifi-diag.txt ucm.log pipewire.log wireplumber.log; do\n")
             append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; tail -n 400 ${q(RUN_DIR)}/\$f; fi\n")
             append("done\n")
             append("echo '===== dmesg ====='\n")

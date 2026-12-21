@@ -1073,34 +1073,57 @@ if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
     [ -n "$_alt" ] && WLAN_IF="$_alt"
     log_inner "interface Wi-Fi ajustada para: $WLAN_IF"
 fi
+# Anuncia a interface de rede ao udevd do chroot (gera db /run/udev/data/n*).
+for _ue in /sys/class/net/*; do
+    [ -e "$_ue/uevent" ] || continue
+    echo change > "$_ue/uevent" 2>/dev/null || true
+done
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
+    udevadm settle --timeout=3 >/dev/null 2>&1 || true
+fi
+# Regulamentacao mundial: permite todos os canais (MediaTek pode bloquear scan sem regdomain).
+iw reg set 00 2>/dev/null || true
+# Reset do chip MediaTek Connsys/WMT: toggle para religar firmware apos o Android desligar Wi-Fi.
+if [ -e /dev/wmtWifi ]; then
+    echo 0 > /dev/wmtWifi 2>/dev/null || true
+    sleep 0.5
+    echo 1 > /dev/wmtWifi 2>/dev/null || true
+    sleep 1
+fi
 # Desbloqueia rfkill (se existir) e garante a interface ativa.
 if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock all 2>/dev/null || true
     rfkill unblock wifi 2>/dev/null || true
-    if command -v rfkill >/dev/null 2>&1; then rfkill unblock all 2>/dev/null || true; fi
 fi
-if command -v ip >/dev/null 2>&1; then
+# Derruba e sobe a interface em ciclos para religar o driver.
+for _cyc in 1 2 3; do
     ip link set "$WLAN_IF" down 2>/dev/null || true
-    sleep 0.2
-    for _try in 1 2 3; do
-        ip link set "$WLAN_IF" up 2>/dev/null && break
-        sleep 0.5
-    done
-fi
+    sleep 0.5
+    ip link set "$WLAN_IF" up 2>/dev/null && break
+    sleep 0.5
+done
 log_inner "estado de $WLAN_IF antes do NM: $(ip addr show "$WLAN_IF" 2>&1 | head -2 | tr '\n' ' ')"
 # Garante que o NetworkManager gerencie a interface Wi-Fi e controle o
 # wpa_supplicant sozinho (evita conflito de dois supplicants no mesmo wlan0).
 pkill -x wpa_supplicant 2>/dev/null || true
-sleep 0.3
+sleep 0.5
 # Garante que a interface esta pronta para o NM: up, rfkill desbloqueado, power_save off.
 rfkill unblock all 2>/dev/null || true
 rfkill unblock wifi 2>/dev/null || true
 ip link set "$WLAN_IF" up 2>/dev/null || true
 iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+# Teste direto de scan (bypass do NM) para confirmar que o chip ve redes.
+log_inner "scan direto (iw): $(iw dev "$WLAN_IF" scan 2>&1 | grep -iE 'SSID:' | head -5 | tr '\n' ' ')"
+# Confirma que o udev tem db da interface de rede.
+log_inner "udev net_db: $(ls /run/udev/data/n* 2>/dev/null | head -1)"
 # Remove o plugin ifupdown/managed=false do Debian para o NM cuidar do wlan0.
 mkdir -p /etc/NetworkManager/conf.d /run/wpa_supplicant 2>/dev/null || true
 cat > /etc/NetworkManager/NetworkManager.conf <<NMMAIN
 [main]
 plugins=keyfile
+[ifupdown]
+managed=true
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
@@ -1108,9 +1131,12 @@ NMMAIN
 cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<NMCONF
 [main]
 plugins=keyfile
+[ifupdown]
+managed=true
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
+wifi.powersave=2
 match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
@@ -1127,24 +1153,51 @@ if [ -x /usr/sbin/NetworkManager ]; then
     stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
-        sleep 3
-        for _try in 1 2 3 4 5; do
+        sleep 5
+        for _try in 1 2 3 4 5 6 7 8; do
+            rfkill unblock all 2>/dev/null || true
+            rfkill unblock wifi 2>/dev/null || true
+            ip link set "$WLAN_IF" up 2>/dev/null || true
+            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
             _mout="$(nmcli device set "$WLAN_IF" managed yes 2>&1)"
             log_inner "nmcli set managed ($_try): ${_mout:-ok}"
+            nmcli networking on 2>/dev/null || true
+            nmcli radio wifi on 2>/dev/null || true
             sleep 1
         done
-        nmcli networking on 2>/dev/null || true
-        nmcli radio wifi on 2>/dev/null || true
-        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+        # Primeiro rescan.
+        nmcli device wifi rescan 2>/dev/null || true
+        sleep 4
         nmcli device wifi rescan 2>/dev/null || true
         sleep 2
-        nmcli device wifi rescan 2>/dev/null || true
-        log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address' | tr '\n' ' ')"
-        log_inner "wifi list: $(nmcli device wifi list 2>&1 | head -5 | tr '\n' ' ')"
+        log_inner "nmcli device $WLAN_IF: $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
+        log_inner "wifi list (1): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
+        # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
+        if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
+            log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
+            pkill -x NetworkManager 2>/dev/null || true
+            sleep 2
+            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
+            sleep 6
+            rfkill unblock all 2>/dev/null || true
+            ip link set "$WLAN_IF" up 2>/dev/null || true
+            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+            nmcli networking on 2>/dev/null || true
+            nmcli radio wifi on 2>/dev/null || true
+            nmcli device wifi rescan 2>/dev/null || true
+            sleep 4
+            nmcli device wifi rescan 2>/dev/null || true
+            sleep 2
+            log_inner "nmcli device $WLAN_IF (2): $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
+            log_inner "wifi list (2): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
+        fi
+        # Scan direto final.
+        log_inner "scan direto final (iw): $(iw dev "$WLAN_IF" scan 2>&1 | grep -iE 'SSID:' | head -8 | tr '\n' ' ')"
     ) &
     # Diagnostico de Wi-Fi gravado em local recuperavel apos voltar ao Android.
     (
-        sleep 12
+        sleep 35
         {
             echo "===== wifi diag ($(date)) ====="
             echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>/dev/null
@@ -1302,8 +1355,33 @@ if command -v pipewire >/dev/null 2>&1; then
         # Tenta tambem o sink UCM real (HiFi Speaker) se existir.
         _ucm_sink="$(_user_run 'pactl list short sinks' | awk '/alsa_output\.platform-sound/ {print $2; exit}')"
         [ -n "$_ucm_sink" ] && _user_run "pactl set-default-sink $_ucm_sink" >/dev/null 2>&1 || true
+        # Se nao houver sink UCM, tenta carregar o modulo ALSA com device=hw:ACARD,0.
+        _def_sink="$(_user_run 'pactl get-default-sink' 2>/dev/null || true)"
+        case "$_def_sink" in
+            ""|*auto_null*)
+                _user_run "pactl load-module module-alsa-sink device=hw:${_ACARD},0 sink_name=speaker" >/dev/null 2>&1 || true
+                sleep 1
+                _ucm_sink="$(_user_run 'pactl list short sinks' | awk '/alsa_output\.platform-sound|speaker/ {print $2; exit}')"
+                [ -n "$_ucm_sink" ] && _user_run "pactl set-default-sink $_ucm_sink" >/dev/null 2>&1 || true
+                ;;
+        esac
+        # Define o sink padrao final (prefere nao-auto_null).
+        _final_sink="$(_user_run 'pactl list short sinks' | awk '$2 !~ /auto_null/ {print $2; exit}')"
+        [ -z "$_final_sink" ] && _final_sink="$(_user_run 'pactl list short sinks' | awk 'NR==1{print $2}')"
+        [ -n "$_final_sink" ] && _user_run "pactl set-default-sink $_final_sink" >/dev/null 2>&1 || true
+        # Volume maximo, unmute e resume do sink.
+        if [ -n "$_final_sink" ]; then
+            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
+            _user_run "pactl set-sink-mute $_final_sink 0" >/dev/null 2>&1 || true
+            _user_run "pactl suspend-sink $_final_sink 0" >/dev/null 2>&1 || true
+            # Tenta selecionar a porta do speaker, se existir.
+            _ports="$(_user_run "pactl list sinks" 2>/dev/null | grep -i 'Ports:' -A1 | head -5)"
+            _spk_port="$(_user_run "pactl list sinks" 2>/dev/null | grep -ioE 'analog-output-speaker|speaker' | head -1)"
+            [ -n "$_spk_port" ] && _user_run "pactl set-sink-port $_final_sink $_spk_port" >/dev/null 2>&1 || true
+        fi
         log_inner "audio: pactl=$(_user_run 'pactl list short sinks' | tr '\n' ' ')"
         log_inner "audio: default_sink=$(_user_run 'pactl get-default-sink' 2>/dev/null || echo '?')"
+        log_inner "audio: sink_volume=$(_user_run "pactl get-sink-volume $_final_sink" 2>/dev/null | head -1)"
     else
         log_inner "aviso: pactl ausente"
     fi
