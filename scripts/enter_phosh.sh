@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.12.0
+# SCRIPT_VERSION=2.13.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1409,7 +1409,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
         # v2.9.0: NAO forcar "connection up" em todos os perfis. Cada "connection up"
         # derruba a conexao atual e tenta outra rede, causando loop infinito.
         # Primeiro espera o autoconnect do NetworkManager (ate 20s).
-        _wifi_connected() { nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; }
+        _wifi_connected() { nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; }
         _wifi_ssid_visible() { nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$1"; }
         _wait_autoconnect() {
             _i=0
@@ -1485,7 +1485,9 @@ if [ -x /usr/sbin/NetworkManager ]; then
                     nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                 done
                 # Aplica rota default diretamente (sem derrubar a conexao).
-                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
                 sleep 1
             fi
             log_inner "gateway configurado: $(ip route show default 2>/dev/null | head -1)"
@@ -1609,7 +1611,7 @@ fi
         ip link set "$WLAN_IF" up 2>/dev/null || true
         iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
         # Tenta reconectar se nao estiver conectado por mais de 30s.
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; then
             if [ "$_disconnected_since" = "0" ]; then
                 _disconnected_since="$(date +%s 2>/dev/null || echo 0)"
             fi
@@ -1629,22 +1631,22 @@ fi
                 nmcli device wifi rescan 2>/dev/null || true
                 sleep 2
                 for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
                     _wssid="$(nmcli -t -f 802-11-wireless.ssid connection show "$_wcn" 2>/dev/null | head -1)"
                     [ -z "$_wssid" ] && continue
                     nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_wssid" || continue
                     _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
                     log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
-                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
                 done
                 # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf,
                 # apenas para SSIDs visiveis no scan.
-                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected'; then
+                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; then
                     _wc="/data/local/linux/wifi.conf"
                     if [ -f "$_wc" ]; then
                         while IFS='|' read -r _ws _wp; do
                             [ -z "$_ws" ] && continue
-                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*connected' && break
+                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
                             nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_ws" || continue
                             _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
                             log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
@@ -1672,7 +1674,9 @@ fi
                         nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
                         nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                     done
-                    ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                    ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                    ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                    ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
                 fi
             fi
         else
@@ -1693,7 +1697,9 @@ fi
                 [ -z "$_gw" ] && _gw="${_prefix}.1"
                 [ -z "$_gw" ] && _gw="192.168.1.1"
                 log_inner "watchdog: rota default ausente; aplicando gateway $_gw"
-                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
             fi
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
@@ -1739,7 +1745,11 @@ fi
             _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
             _prefix="$(echo "$_ip" | cut -d. -f1-3)"
             _gw="${_prefix}.1"
-            [ -n "$_prefix" ] && ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+            if [ -n "$_prefix" ]; then
+                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
+            fi
         fi
         sleep 5
     done
