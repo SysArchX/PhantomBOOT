@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.13.0
+# SCRIPT_VERSION=2.14.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1478,19 +1478,32 @@ if [ -x /usr/sbin/NetworkManager ]; then
                 [ -z "$_gw" ] && _gw="${_prefix}.1"
                 [ -z "$_gw" ] && _gw="192.168.1.1"
                 log_inner "gateway ausente; derivado/candidato: $_gw (ip=$_ip)"
-                # Persiste no perfil NM (sem reiniciar a conexao).
-                for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                    nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
-                    nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
-                    nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
-                done
-                # Aplica rota default diretamente (sem derrubar a conexao).
-                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
-                sleep 1
+            else
+                log_inner "gateway fornecido pelo DHCP: $_gw"
             fi
-            log_inner "gateway configurado: $(ip route show default 2>/dev/null | head -1)"
+            # Persiste no perfil NM (sem reiniciar a conexao).
+            for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
+                nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
+                nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
+            done
+            # Aplica rota default em todas as tabelas de roteamento (main + tabelas
+            # de policy routing do Android), para que o trafego do usuario (uid 1000)
+            # encontre a rota default. Sem isso, a regra 32000 (unreachable) do
+            # Android bloqueia o ping com "Network is unreachable".
+            ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+            ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+            ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
+            for _tbl in wlan0 wlan0_local legacy_network local_network; do
+                ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
+            done
+            # Garante que a tabela main seja consultada por todo o trafego,
+            # antes da regra catch-all "unreachable" (prioridade 32000).
+            ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
+            sleep 1
+            log_inner "gateway configurado: $(ip route show default 2>/dev/null | head -1) (tabelas: main+wlan0+wlan0_local+legacy+local)"
         else
             log_inner "Wi-Fi ainda desconectado; autoconnect do NM tentara novamente"
         fi
@@ -1677,12 +1690,19 @@ fi
                     ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                     ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                     ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
+                    for _tbl in wlan0 wlan0_local legacy_network local_network; do
+                        ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                        ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                        ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
+                    done
+                    ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
                 fi
             fi
         else
             _disconnected_since=0
-            # Garante rota default mesmo quando conectado (gateway pode ter sumido).
-            if ! ip route show default 2>/dev/null | grep -q default; then
+            # Garante rota default (main + tabelas de policy routing) mesmo quando conectado.
+            _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
+            if [ -z "$_gw" ]; then
                 _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
                 _prefix="$(echo "$_ip" | cut -d. -f1-3)"
                 _gw=""
@@ -1697,9 +1717,17 @@ fi
                 [ -z "$_gw" ] && _gw="${_prefix}.1"
                 [ -z "$_gw" ] && _gw="192.168.1.1"
                 log_inner "watchdog: rota default ausente; aplicando gateway $_gw"
+            fi
+            if [ -n "$_gw" ]; then
                 ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                 ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                 ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
+                for _tbl in wlan0 wlan0_local legacy_network local_network; do
+                    ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
+                done
+                ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
             fi
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
@@ -1749,8 +1777,14 @@ fi
                 ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                 ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                 ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
+                for _tbl in wlan0 wlan0_local legacy_network local_network; do
+                    ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
+                done
             fi
         fi
+        ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
         sleep 5
     done
 ) &
