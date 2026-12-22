@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.11.0
+# SCRIPT_VERSION=2.12.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1463,14 +1463,30 @@ if [ -x /usr/sbin/NetworkManager ]; then
             # Forca gateway se o DHCP nao configurou (problema comum em roteadores).
             _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
             if [ -z "$_gw" ]; then
-                _gw="192.168.1.1"
-                log_inner "gateway ausente; tentando forcar $_gw"
+                # Deriva o gateway a partir do IP (x.x.x.1) e tenta candidatos comuns.
+                _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
+                _prefix="$(echo "$_ip" | cut -d. -f1-3)"
+                _gw=""
+                for _cand in "${_prefix}.1" "${_prefix}.254" "${_prefix}.2"; do
+                    [ -z "$_prefix" ] && break
+                    if command -v ping >/dev/null 2>&1; then
+                        ping -c1 -W2 "$_cand" >/dev/null 2>&1 && { _gw="$_cand"; break; }
+                    else
+                        _gw="${_prefix}.1"; break
+                    fi
+                done
+                [ -z "$_gw" ] && _gw="${_prefix}.1"
+                [ -z "$_gw" ] && _gw="192.168.1.1"
+                log_inner "gateway ausente; derivado/candidato: $_gw (ip=$_ip)"
+                # Persiste no perfil NM (sem reiniciar a conexao).
                 for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
                     nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
+                    nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
+                    nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                 done
-                _active_conn="$(nmcli -t -f GENERAL.CONNECTION device show "$WLAN_IF" 2>/dev/null | head -1 | cut -d: -f2-)"
-                [ -n "$_active_conn" ] && nmcli connection up "$_active_conn" ifname "$WLAN_IF" 2>/dev/null || true
-                sleep 2
+                # Aplica rota default diretamente (sem derrubar a conexao).
+                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+                sleep 1
             fi
             log_inner "gateway configurado: $(ip route show default 2>/dev/null | head -1)"
         else
@@ -1638,16 +1654,47 @@ fi
                 # Forca gateway apos reconexao do watchdog.
                 _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
                 if [ -z "$_gw" ]; then
-                    _gw="192.168.1.1"
+                    _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
+                    _prefix="$(echo "$_ip" | cut -d. -f1-3)"
+                    _gw=""
+                    for _cand in "${_prefix}.1" "${_prefix}.254" "${_prefix}.2"; do
+                        [ -z "$_prefix" ] && break
+                        if command -v ping >/dev/null 2>&1; then
+                            ping -c1 -W2 "$_cand" >/dev/null 2>&1 && { _gw="$_cand"; break; }
+                        else
+                            _gw="${_prefix}.1"; break
+                        fi
+                    done
+                    [ -z "$_gw" ] && _gw="${_prefix}.1"
+                    [ -z "$_gw" ] && _gw="192.168.1.1"
                     for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
                         nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
+                        nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
+                        nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                     done
-                    _active_conn="$(nmcli -t -f GENERAL.CONNECTION device show "$WLAN_IF" 2>/dev/null | head -1 | cut -d: -f2-)"
-                    [ -n "$_active_conn" ] && nmcli connection up "$_active_conn" ifname "$WLAN_IF" 2>/dev/null || true
+                    ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
                 fi
             fi
         else
             _disconnected_since=0
+            # Garante rota default mesmo quando conectado (gateway pode ter sumido).
+            if ! ip route show default 2>/dev/null | grep -q default; then
+                _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
+                _prefix="$(echo "$_ip" | cut -d. -f1-3)"
+                _gw=""
+                for _cand in "${_prefix}.1" "${_prefix}.254" "${_prefix}.2"; do
+                    [ -z "$_prefix" ] && break
+                    if command -v ping >/dev/null 2>&1; then
+                        ping -c1 -W2 "$_cand" >/dev/null 2>&1 && { _gw="$_cand"; break; }
+                    else
+                        _gw="${_prefix}.1"; break
+                    fi
+                done
+                [ -z "$_gw" ] && _gw="${_prefix}.1"
+                [ -z "$_gw" ] && _gw="192.168.1.1"
+                log_inner "watchdog: rota default ausente; aplicando gateway $_gw"
+                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+            fi
         fi
         _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
@@ -1663,10 +1710,13 @@ fi
                 log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
             fi
         done
-        # Re-trigger wmtWifi a cada 30s (mantem Connsys ativo).
+        # Re-trigger wmtWifi a cada 30s (mantem Connsys ativo), apenas se a interface caiu.
         _wmt_counter=$((_wmt_counter + 1))
         if [ "$((_wmt_counter % 2))" = "0" ] && [ -e /dev/wmtWifi ]; then
-            echo 1 > /dev/wmtWifi 2>/dev/null || true
+            if [ ! -d "/sys/class/net/$WLAN_IF" ] || ! ip link show "$WLAN_IF" 2>/dev/null | grep -q 'state UP'; then
+                echo 1 > /dev/wmtWifi 2>/dev/null || true
+                log_inner "watchdog: wmtWifi re-trigger (interface down)"
+            fi
         fi
     done
 ) &
@@ -1684,6 +1734,13 @@ fi
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
         # rfkill unblock.
         rfkill unblock wifi 2>/dev/null || true
+        # Garante rota default (gateway) se ausente (leve: so aplica se faltar).
+        if ! ip route show default 2>/dev/null | grep -q default; then
+            _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
+            _prefix="$(echo "$_ip" | cut -d. -f1-3)"
+            _gw="${_prefix}.1"
+            [ -n "$_prefix" ] && ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
+        fi
         sleep 5
     done
 ) &
@@ -1708,8 +1765,9 @@ fi
             echo "===== WIFI DIAG PERIODICO ($(date)) ====="
             echo "--- ip link ---"; ip link show "$WLAN_IF" 2>&1
             echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>&1
+            echo "--- ip route ---"; ip route show 2>&1
             echo "--- nmcli device status ---"; nmcli device status 2>&1
-            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|reason'
+            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|reason|gateway'
             echo "--- processos Android Wi-Fi ---"; for _p in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl wpa_supplicant; do pgrep -x "$_p" >/dev/null 2>&1 && echo "$_p: RODANDO" || echo "$_p: morto"; done
             echo "--- dmesg wlan/mtk (tail) ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt' | tail -5
             echo "--- fim ---"
