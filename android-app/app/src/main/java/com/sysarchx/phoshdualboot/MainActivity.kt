@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
@@ -140,6 +141,36 @@ private fun PhoshApp() {
     var installPkgStage by remember { mutableStateOf("") }
     var installPkgProgress by remember { mutableStateOf(-1f) }
     var installPkgError by remember { mutableStateOf<String?>(null) }
+    var showInstallTools by remember { mutableStateOf(false) }
+    var installToolsStage by remember { mutableStateOf("") }
+    var installToolsProgress by remember { mutableStateOf(-1f) }
+    var installToolsError by remember { mutableStateOf<String?>(null) }
+    var showToolsPicker by remember { mutableStateOf(false) }
+    var selectedTools by remember { mutableStateOf(setOf("fastfetch", "htop", "btop")) }
+    val availableTools = remember {
+        listOf(
+            "fastfetch" to "fastfetch",
+            "htop" to "htop",
+            "btop" to "btop",
+            "neofetch" to "neofetch",
+            "vim" to "vim",
+            "nano" to "nano",
+            "curl" to "curl",
+            "wget" to "wget",
+            "git" to "git",
+            "tmux" to "tmux",
+            "tree" to "tree",
+            "jq" to "jq",
+            "zip" to "zip",
+            "unzip" to "unzip",
+            "rsync" to "rsync",
+            "openssh-client" to "ssh (openssh-client)",
+            "python3" to "python3",
+            "build-essential" to "build-essential (gcc/make)",
+            "cmatrix" to "cmatrix",
+            "sl" to "sl",
+        )
+    }
     var showImport by remember { mutableStateOf(false) }
     var showWifi by remember { mutableStateOf(false) }
     var wifiSsid by remember { mutableStateOf("") }
@@ -475,9 +506,12 @@ private fun PhoshApp() {
                         val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
                         android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
                         if (r.first) {
-                            withContext(Dispatchers.IO) { refresh(true) }
+                            withContext(Dispatchers.IO) { refresh(false) }
                         }
                     }
+                }
+                BottomAction(Icons.Rounded.Terminal, "Ferram.", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
+                    showToolsPicker = true
                 }
             }
 
@@ -746,6 +780,80 @@ private fun PhoshApp() {
                 },
                 dismissButton = {
                     TextButton(onClick = { RemoteDiagService.pending = null; remoteCmd = null }, enabled = !remoteRunning) { Text("Recusar") }
+                },
+            )
+        }
+
+        if (showToolsPicker) {
+            AlertDialog(
+                onDismissRequest = { showToolsPicker = false },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Escolha as ferramentas", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()).heightIn(max = 320.dp)) {
+                        availableTools.forEach { (pkg, label) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = pkg in selectedTools, onCheckedChange = { checked ->
+                                    selectedTools = if (checked) selectedTools + pkg else selectedTools - pkg
+                                })
+                                Text(label, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showToolsPicker = false
+                        val chosen = selectedTools.toList()
+                        showInstallTools = true
+                        installToolsStage = "Preparando…"
+                        installToolsProgress = -1f
+                        installToolsError = null
+                        scope.launch {
+                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                RootManager.installTools(context, chosen) { stage, progress ->
+                                    scope.launch(Dispatchers.Main) {
+                                        installToolsStage = stage
+                                        installToolsProgress = progress
+                                    }
+                                }
+                            }
+                            if (!ok) installToolsError = msg
+                            else {
+                                installToolsStage = "Concluído"
+                                installToolsProgress = 1f
+                            }
+                        }
+                    }) { Text("Instalar") }
+                },
+                dismissButton = { TextButton(onClick = { showToolsPicker = false }) { Text("Cancelar") } },
+            )
+        }
+
+        if (showInstallTools) {
+            AlertDialog(
+                onDismissRequest = { if (installToolsError != null || installToolsProgress >= 1f) showInstallTools = false },
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Instalando ferramentas…", fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column {
+                        Text(installToolsStage.ifBlank { "Processando…" }, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        if (installToolsProgress in 0f..1f) {
+                            LinearProgressIndicator(progress = { installToolsProgress }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        installToolsError?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (installToolsError != null || installToolsProgress >= 1f) TextButton(onClick = { showInstallTools = false }) { Text("Fechar") }
                 },
             )
         }
