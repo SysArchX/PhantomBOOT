@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.9.0
+# SCRIPT_VERSION=2.10.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -767,6 +767,30 @@ export LANGUAGE=pt_BR:pt:en
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
+# Fallback: cria wrappers minimos para rfkill/iw se nao existirem no chroot.
+if ! command -v rfkill >/dev/null 2>&1; then
+    cat > /usr/local/bin/rfkill <<'RFK'
+#!/bin/sh
+case "$1" in
+    unblock) _rf=/sys/class/rfkill/rfkill0; [ -w "$_rf/soft" ] && echo 0 > "$_rf/soft" 2>/dev/null; [ -w "$_rf/hard" ] && echo 0 > "$_rf/hard" 2>/dev/null; exit 0 ;;
+    list) for _r in /sys/class/rfkill/rfkill*; do [ -d "$_r" ] || continue; echo "$(basename $_r): $(cat $_r/type 2>/dev/null) Soft blocked: $(cat $_r/soft 2>/dev/null) Hard blocked: $(cat $_r/hard 2>/dev/null)"; done; exit 0 ;;
+    *) exit 0 ;;
+esac
+RFK
+    chmod 0755 /usr/local/bin/rfkill
+fi
+if ! command -v iw >/dev/null 2>&1; then
+    cat > /usr/local/bin/iw <<'IWW'
+#!/bin/sh
+case "$*" in
+    *"set power_save off"*) _if="$(echo "$*" | awk '{print $3}')"; echo off > /sys/class/net/$_if/device/power/control 2>/dev/null; exit 0 ;;
+    *"scan"*) echo "SSID: (scan indisponivel - use nmcli)"; exit 0 ;;
+    *) exit 0 ;;
+esac
+IWW
+    chmod 0755 /usr/local/bin/iw
+fi
+
 REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
 REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-49ae688e43baec746d5e939d7667bdef}"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
@@ -1337,6 +1361,8 @@ psk=$_WIFI_PSK
 
 [ipv4]
 method=auto
+never-default=false
+may-fail=false
 
 [ipv6]
 addr-gen-mode=default
@@ -1434,6 +1460,19 @@ if [ -x /usr/sbin/NetworkManager ]; then
         fi
         if _wifi_connected; then
             log_inner "Wi-Fi conectado com sucesso"
+            # Forca gateway se o DHCP nao configurou (problema comum em roteadores).
+            _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
+            if [ -z "$_gw" ]; then
+                _gw="192.168.1.1"
+                log_inner "gateway ausente; tentando forcar $_gw"
+                for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                    nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
+                done
+                _active_conn="$(nmcli -t -f GENERAL.CONNECTION device show "$WLAN_IF" 2>/dev/null | head -1 | cut -d: -f2-)"
+                [ -n "$_active_conn" ] && nmcli connection up "$_active_conn" ifname "$WLAN_IF" 2>/dev/null || true
+                sleep 2
+            fi
+            log_inner "gateway configurado: $(ip route show default 2>/dev/null | head -1)"
         else
             log_inner "Wi-Fi ainda desconectado; autoconnect do NM tentara novamente"
         fi
@@ -1595,6 +1634,16 @@ fi
                             log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
                         done < "$_wc"
                     fi
+                fi
+                # Forca gateway apos reconexao do watchdog.
+                _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
+                if [ -z "$_gw" ]; then
+                    _gw="192.168.1.1"
+                    for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
+                        nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
+                    done
+                    _active_conn="$(nmcli -t -f GENERAL.CONNECTION device show "$WLAN_IF" 2>/dev/null | head -1 | cut -d: -f2-)"
+                    [ -n "$_active_conn" ] && nmcli connection up "$_active_conn" ifname "$WLAN_IF" 2>/dev/null || true
                 fi
             fi
         else
