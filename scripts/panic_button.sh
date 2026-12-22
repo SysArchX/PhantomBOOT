@@ -117,14 +117,22 @@ watch_device() {
 }
 
 # Watcher do arquivo de gatilho (permite saida via botao no Phosh).
+# Verifica multiplos caminhos e intervalo curto para resposta rapida.
 watch_trigger_file() {
     while :; do
-        if [ -f "$EXIT_TRIGGER" ]; then
-            fire_exit "Gatilho de saida detectado ($EXIT_TRIGGER)"
+        _found=0
+        for _tp in "$EXIT_TRIGGER" "$RUN_DIR/exit-trigger"; do
+            if [ -f "$_tp" ]; then
+                _found=1
+                break
+            fi
+        done
+        if [ "$_found" = "1" ]; then
+            fire_exit "Gatilho de saida detectado"
             # Se fire_exit nao disparou (lock ocupado), apenas remove o gatilho.
-            rm -f "$EXIT_TRIGGER" 2>/dev/null || true
+            rm -f "$EXIT_TRIGGER" "$RUN_DIR/exit-trigger" 2>/dev/null || true
         fi
-        sleep 1
+        sleep 0.5
     done
 }
 

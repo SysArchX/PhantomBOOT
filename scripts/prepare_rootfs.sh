@@ -166,7 +166,14 @@ apt-get install -y --no-install-recommends \
     iproute2 \
     firmware-mediatek \
     firmware-misc-nonfree \
-    firmware-linux-nonfree
+    firmware-linux-nonfree \
+    epiphany-browser \
+    gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad \
+    gstreamer1.0-libav \
+    fonts-noto \
+    fonts-noto-color-emoji
 
 # Garante os grupos usados por DRM (/dev/dri) e entrada (/dev/input).
 for grp in video input render audio; do

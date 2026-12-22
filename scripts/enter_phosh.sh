@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.2
+# SCRIPT_VERSION=2.14.3
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -56,6 +56,7 @@ MOUNTED_PROC=0
 MOUNTED_SYS=0
 MOUNTED_SHM=0
 MOUNTED_RUNOUT=0
+MOUNTED_RUNSCRIPTS=0
 MOUNTED_ANDROID_DOWNLOADS=0
 LOOP_DEV=""
 SERVICES_STOPPED=0
@@ -95,6 +96,7 @@ detach_loop() {
 unmount_own_mounts() {
     # Ordem reversa da montagem: sys, proc, dev/pts, dev, imagem.
     if [ "$MOUNTED_RUNOUT" = 1 ]; then umount_one "$MNT/tmp/run-out"; MOUNTED_RUNOUT=0; fi
+    if [ "$MOUNTED_RUNSCRIPTS" = 1 ]; then umount_one "$MNT/tmp/run-scripts"; MOUNTED_RUNSCRIPTS=0; fi
     if [ "$MOUNTED_SHM" = 1 ]; then umount_one "$MNT/dev/shm"; MOUNTED_SHM=0; fi
     if [ "$MOUNTED_SYS" = 1 ]; then umount_one "$MNT/sys"; MOUNTED_SYS=0; fi
     if [ "$MOUNTED_PROC" = 1 ]; then umount_one "$MNT/proc"; MOUNTED_PROC=0; fi
@@ -287,6 +289,20 @@ if ! mountpoint -q "$MNT/tmp/run-out" 2>/dev/null; then
     else
         log "aviso: nao foi possivel montar run-out no chroot"
     fi
+fi
+# Bind de scripts para o chroot (permite acesso ao exit_phosh.sh de dentro).
+mkdir -p "$MNT/tmp/run-scripts" 2>/dev/null || true
+if ! mountpoint -q "$MNT/tmp/run-scripts" 2>/dev/null; then
+    if mount --bind "$BASE/scripts" "$MNT/tmp/run-scripts" 2>/dev/null; then
+        MOUNTED_RUNSCRIPTS=1
+    elif mount -o bind "$BASE/scripts" "$MNT/tmp/run-scripts" 2>/dev/null; then
+        MOUNTED_RUNSCRIPTS=1
+    else
+        log "aviso: nao foi possivel montar run-scripts no chroot"
+        MOUNTED_RUNSCRIPTS=0
+    fi
+else
+    MOUNTED_RUNSCRIPTS=1
 fi
 
 # DNS funcional dentro do chroot (o /etc/resolv.conf da imagem pode ser symlink).
@@ -764,6 +780,10 @@ export HOME=/root
 export LANG=pt_BR.UTF-8
 export LC_ALL=pt_BR.UTF-8
 export LANGUAGE=pt_BR:pt:en
+# Variaveis para melhorar compatibilidade de apps (browser, webkit).
+export GSK_RENDERER=cairo
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+export GDK_BACKEND=wayland
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
@@ -900,9 +920,19 @@ log_inner "locale: $(locale 2>/dev/null | tr '\n' ' ')"
 cat > /usr/local/bin/exit-to-android <<'EXIT2AND'
 #!/bin/sh
 # Volta ao Android (PhoshDualBoot).
+# Escreve o gatilho em todos os caminhos possiveis.
 echo 1 > /tmp/run-out/exit-trigger 2>/dev/null || true
-# Fallback: tenta tambem via caminho alternativo.
-[ -w /tmp/run-out/exit-trigger ] || echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
+echo 1 > /tmp/run-out/exit-trigger.tmp 2>/dev/null && mv -f /tmp/run-out/exit-trigger.tmp /tmp/run-out/exit-trigger 2>/dev/null || true
+echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
+# Tambem tenta via bind mount de scripts.
+for _p in /tmp/run-scripts/exit_phosh.sh /tmp/run-out/../scripts/exit_phosh.sh; do
+    [ -x "$_p" ] && { "$_p" exit-button 2>/dev/null & exit 0; }
+done
+# Ultimo recurso: mata o phoc para forcar saida.
+# (o enter_phosh.sh detecta a queda e executa cleanup -> exit_phosh.sh)
+pkill -TERM phoc 2>/dev/null || true
+sleep 2
+pkill -KILL phoc 2>/dev/null || true
 EXIT2AND
 chmod 0755 /usr/local/bin/exit-to-android 2>/dev/null || true
 mkdir -p /usr/share/applications 2>/dev/null || true
@@ -912,10 +942,16 @@ Type=Application
 Name=Voltar ao Android
 Comment=Encerra o Phosh e retorna ao One UI
 Exec=/usr/local/bin/exit-to-android
-Icon=system-log-out
+Icon=system-shutdown
 Terminal=false
-Categories=System;
+Categories=System;Settings;
+StartupNotify=false
+NoDisplay=false
 DESKTOPEOF
+# Atualiza o cache de desktop entries para o Phosh ver o novo icone.
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications 2>/dev/null || true
+fi
 log_inner "botao 'Voltar ao Android' instalado em /usr/share/applications"
 
 # Quando nao ha --mount-proc, garante /proc util dentro do PID namespace.
@@ -1623,7 +1659,7 @@ fi
     _wmt_counter=0
     _disconnected_since=0
     while true; do
-        sleep 15
+        sleep 10
         # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
         if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
             log_inner "watchdog: $WLAN_IF ausente em /sys/class/net (sem reset de chip)"
@@ -1797,6 +1833,12 @@ fi
         [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
         # rfkill unblock.
         rfkill unblock wifi 2>/dev/null || true
+        # wmtWifi re-trigger a cada ciclo (mantem Connsys ativo, evita sleep).
+        if [ -e /dev/wmtWifi ]; then
+            echo 1 > /dev/wmtWifi 2>/dev/null || true
+        fi
+        # Wakelock para Wi-Fi (evita deep sleep do chip).
+        echo phosh_wifi > /sys/power/wake_lock 2>/dev/null || true
         # Garante rota default (gateway) se ausente (leve: so aplica se faltar).
         if ! ip route show default 2>/dev/null | grep -q default; then
             _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
@@ -1814,7 +1856,7 @@ fi
             fi
         fi
         ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
-        sleep 5
+        sleep 2
     done
 ) &
 # Guard dedicado: mata processos Android de Wi-Fi a cada 5s para evitar
@@ -1827,7 +1869,7 @@ fi
                 pkill -9 -x "$_awsvc" 2>/dev/null || true
             fi
         done
-        sleep 5
+        sleep 3
     done
 ) &
 # Diagnostico periodico de Wi-Fi a cada 60s (salvo em wifi-diag-periodic.txt).
