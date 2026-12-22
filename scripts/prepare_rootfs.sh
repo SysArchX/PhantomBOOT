@@ -164,6 +164,7 @@ apt-get install -y --no-install-recommends \
     squeekboard \
     rfkill \
     iproute2 \
+    iw \
     firmware-mediatek \
     firmware-misc-nonfree \
     firmware-linux-nonfree \
