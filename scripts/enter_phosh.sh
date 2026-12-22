@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.10.0
+# SCRIPT_VERSION=2.11.0
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -2018,8 +2018,9 @@ PHOCMODE
     chmod 0644 /etc/phosh/phoc.ini 2>/dev/null || true
     log_inner "phoc.ini: /etc/phosh/phoc.ini mode=$_pmode scale=$_pscale"
 }
-# Escala 3.0 (300%) a 90Hz: elimina visual minúsculo e baixo FPS.
-set_phoc_mode "1080x2340@90Hz" "3.0"
+# Escala 3.0 (300%): area logica 360x780. Usar 60Hz (estavel, cores corretas);
+# 90Hz causava distorcao grafica (listras coloridas) neste painel/driver.
+set_phoc_mode "1080x2340@60Hz" "3.0"
 # Backlight no maximo: o Android pode deixar o painel dimmed ao parar a UI.
 for _bl in /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
     [ -e "$_bl" ] || continue
@@ -2106,11 +2107,14 @@ run_session() {
             _wout="$(su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 2>&1" || true)"
             log_inner "wlr-randr DSI-1: $_wout"
             case "$_wout" in
-                *1080x2340*) log_inner "modo 1080x2340 ativo" ;;
+                *1080x2340*)
+                    log_inner "modo 1080x2340 ativo; forçando scale=3.0"
+                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --scale 3.0" >/tmp/run-out/wlr-scale.log 2>&1 || true
+                    ;;
                 *)
-                    log_inner "aplicando fallback wlr-randr 1080x2340@60 scale=1.5"
-                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 1.5" >/tmp/run-out/wlr-fallback.log 2>&1 || true
-                    set_phoc_mode "1080x2340@60Hz" "1.5"
+                    log_inner "aplicando fallback wlr-randr 1080x2340@60 scale=3.0"
+                    su -s /bin/bash user -c "export HOME=/home/user XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=${_wl##*/}; wlr-randr --output DSI-1 --mode 1080x2340@60 --scale 3.0" >/tmp/run-out/wlr-fallback.log 2>&1 || true
+                    set_phoc_mode "1080x2340@60Hz" "3.0"
                     ;;
             esac
         fi
