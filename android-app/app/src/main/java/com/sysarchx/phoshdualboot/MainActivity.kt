@@ -146,31 +146,10 @@ private fun PhoshApp() {
     var installToolsProgress by remember { mutableStateOf(-1f) }
     var installToolsError by remember { mutableStateOf<String?>(null) }
     var showToolsPicker by remember { mutableStateOf(false) }
-    var selectedTools by remember { mutableStateOf(setOf("fastfetch", "htop", "btop")) }
-    val availableTools = remember {
-        listOf(
-            "fastfetch" to "fastfetch",
-            "htop" to "htop",
-            "btop" to "btop",
-            "neofetch" to "neofetch",
-            "vim" to "vim",
-            "nano" to "nano",
-            "curl" to "curl",
-            "wget" to "wget",
-            "git" to "git",
-            "tmux" to "tmux",
-            "tree" to "tree",
-            "jq" to "jq",
-            "zip" to "zip",
-            "unzip" to "unzip",
-            "rsync" to "rsync",
-            "openssh-client" to "ssh (openssh-client)",
-            "python3" to "python3",
-            "build-essential" to "build-essential (gcc/make)",
-            "cmatrix" to "cmatrix",
-            "sl" to "sl",
-        )
-    }
+    var selectedTools by remember { mutableStateOf(setOf<String>()) }
+    var toolsQuery by remember { mutableStateOf("") }
+    var toolsResults by remember { mutableStateOf<List<String>>(emptyList()) }
+    var toolsSearching by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showWifi by remember { mutableStateOf(false) }
     var wifiSsid by remember { mutableStateOf("") }
@@ -511,7 +490,15 @@ private fun PhoshApp() {
                     }
                 }
                 BottomAction(Icons.Rounded.Terminal, "Ferram.", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
+                    toolsQuery = ""
+                    toolsResults = emptyList()
+                    toolsSearching = true
                     showToolsPicker = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, "") }
+                        toolsResults = res
+                        toolsSearching = false
+                    }
                 }
             }
 
@@ -791,14 +778,43 @@ private fun PhoshApp() {
                 shape = RoundedCornerShape(28.dp),
                 title = { Text("Escolha as ferramentas", fontWeight = FontWeight.SemiBold) },
                 text = {
-                    Column(Modifier.verticalScroll(rememberScrollState()).heightIn(max = 320.dp)) {
-                        availableTools.forEach { (pkg, label) ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = pkg in selectedTools, onCheckedChange = { checked ->
-                                    selectedTools = if (checked) selectedTools + pkg else selectedTools - pkg
-                                })
-                                Text(label, fontSize = 13.sp)
+                    Column {
+                        OutlinedTextField(
+                            value = toolsQuery,
+                            onValueChange = { q ->
+                                toolsQuery = q
+                                toolsSearching = true
+                                scope.launch {
+                                    kotlinx.coroutines.delay(400)
+                                    if (toolsQuery == q) {
+                                        val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, q) }
+                                        toolsResults = res
+                                        toolsSearching = false
+                                    }
+                                }
+                            },
+                            label = { Text("Pesquisar pacote") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (toolsSearching) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                            toolsResults.forEach { line ->
+                                val name = line.substringBefore(" - ").trim().ifEmpty { line.substringBefore(' ').trim() }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = name in selectedTools, onCheckedChange = { checked ->
+                                        selectedTools = if (checked) selectedTools + name else selectedTools - name
+                                    })
+                                    Text(line, fontSize = 12.sp)
+                                }
                             }
+                        }
+                        if (selectedTools.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("Selecionados: ${selectedTools.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 },
