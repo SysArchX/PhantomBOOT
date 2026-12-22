@@ -71,7 +71,7 @@ object RootManager {
         var error: String? = null
 
         if (reinstallScripts) {
-            val scriptResult = installScripts(context)
+            val scriptResult = installScriptsLatest(context)
             scriptsOk = scriptResult.first
             if (!scriptsOk) error = scriptResult.second
 
@@ -505,7 +505,7 @@ object RootManager {
         val binaries = installBinaries(context)
         if (!binaries.first) return Pair(false, binaries.second ?: "Falha nos binários auxiliares.")
 
-        val installScriptsResult = installScripts(context)
+        val installScriptsResult = installScriptsLatest(context)
         if (!installScriptsResult.first) {
             return Pair(false, installScriptsResult.second ?: "Falha nos scripts.")
         }
@@ -672,8 +672,8 @@ object RootManager {
 
     fun launchDualBoot(context: Context, environment: String = "phosh"): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        // Sempre regrava os scripts e binários com os assets da versão atual.
-        val scripts = installScripts(context)
+        // Sempre regrava os scripts mais recentes (GitHub, com fallback para assets).
+        val scripts = installScriptsLatest(context)
         if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
         val binaries = installBinaries(context)
         if (!binaries.first) return Pair(false, binaries.second ?: "Falha ao instalar binários.")
@@ -706,7 +706,7 @@ object RootManager {
         onProgress: (String, Float) -> Unit,
     ): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        val packages = "phosh-core phoc squeekboard iw"
+        val packages = "phosh-core phoc squeekboard iw fastfetch htop btop neofetch vim nano curl wget git tmux"
         val mountPoint = "$BASE_DIR/mnt"
         val progressFile = "$mountPoint/tmp/pkg-progress.txt"
         val script = buildString {
@@ -779,6 +779,77 @@ object RootManager {
             Pair(true, "Pacotes instalados.")
         } else {
             Pair(false, output.ifBlank { "Falha ao instalar pacotes." })
+        }
+    }
+
+    /** Instala ferramentas de terminal escolhidas na imagem Debian. */
+    fun installTools(context: Context, packages: List<String>, onProgress: (String, Float) -> Unit): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        if (packages.isEmpty()) return Pair(false, "Nenhuma ferramenta selecionada.")
+        val pkgStr = packages.joinToString(" ")
+        val mountPoint = "$BASE_DIR/mnt"
+        val progressFile = "$mountPoint/tmp/tools-progress.txt"
+        val script = buildString {
+            append("set -e\n")
+            append("mkdir -p $mountPoint\n")
+            append("if ! mountpoint -q $mountPoint 2>/dev/null; then\n")
+            append("  L=\$(losetup -f --show $IMAGE_PATH) || exit 1\n")
+            append("  echo \$L > /tmp/phoshdualboot-loop\n")
+            append("  mount -t ext4 -o rw,noatime \$L $mountPoint || exit 1\n")
+            append("fi\n")
+            append("mkdir -p $mountPoint/tmp\n")
+            append(": > $progressFile\n")
+            append("printf 'STAGE:updating\\nTOTAL:0\\nDONE:0\\n' > $progressFile\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update'\n")
+            append("PLAN=\$(chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get install -s --no-install-recommends $pkgStr' | awk '\''/^Inst /{n++} END{print n+0}'\'')\n")
+            append("printf 'STAGE:installing\\nTOTAL:%s\\nDONE:0\\n' \"\$PLAN\" > $progressFile\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends $pkgStr > /tmp/tools-install.log 2>&1' &\n")
+            append("APTPID=\$!\n")
+            append("while kill -0 \$APTPID 2>/dev/null; do\n")
+            append("  DONE=\$(awk '/^Unpacking /{n++} END{print n+0}' $mountPoint/tmp/tools-install.log 2>/dev/null)\n")
+            append("  printf 'STAGE:installing\\nTOTAL:%s\\nDONE:%s\\n' \"\$PLAN\" \"\$DONE\" > $progressFile\n")
+            append("  sleep 1\n")
+            append("done\n")
+            append("wait \$APTPID\n")
+            append("APTEXIT=\$?\n")
+            append("printf 'STAGE:done\\nTOTAL:%s\\nDONE:%s\\nEXIT:%s\\n' \"\$PLAN\" \"\$PLAN\" \"\$APTEXIT\" > $progressFile\n")
+            append("if [ \"\$APTEXIT\" -ne 0 ]; then cat $mountPoint/tmp/tools-install.log >&2 || true; exit 1; fi\n")
+            append("sync\n")
+            append("umount $mountPoint 2>/dev/null || true\n")
+            append("if [ -f /tmp/phoshdualboot-loop ]; then losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop; fi\n")
+            append("echo PHOSHDUALBOOT_TOOLS_OK\n")
+        }
+        onProgress("Montando imagem…", -1f)
+        val future = Shell.cmd(script).enqueue()
+        var lastText = "Montando imagem…"
+        while (!future.isDone) {
+            Thread.sleep(1000)
+            val lines = Shell.cmd("cat ${q(progressFile)} 2>/dev/null || true").exec().getOut()
+            val stage = lines.firstOrNull { it.startsWith("STAGE:") }?.substringAfter("STAGE:")?.trim() ?: ""
+            val total = lines.firstOrNull { it.startsWith("TOTAL:") }?.substringAfter("TOTAL:")?.trim()?.toIntOrNull() ?: 0
+            val done = lines.firstOrNull { it.startsWith("DONE:") }?.substringAfter("DONE:")?.trim()?.toIntOrNull() ?: 0
+            val text = when (stage) {
+                "updating" -> "Atualizando lista de pacotes…"
+                "planning" -> "Planejando instalação… ($total pacotes)"
+                "installing" -> {
+                    val remaining = (total - done).coerceAtLeast(0)
+                    "Instalando ferramentas… $done/$total ($remaining restantes)"
+                }
+                "done" -> "Finalizando…"
+                else -> lastText
+            }
+            val progress = if (total > 0 && stage == "installing") done.toFloat() / total.toFloat() else -1f
+            onProgress(text, progress)
+            lastText = text
+        }
+        val result = try { future.get() } catch (t: Throwable) {
+            return Pair(false, t.message ?: "Falha ao instalar ferramentas.")
+        }
+        val output = (result.out + result.err).joinToString("\n")
+        return if (result.isSuccess && output.contains("PHOSHDUALBOOT_TOOLS_OK")) {
+            Pair(true, "Ferramentas instaladas.")
+        } else {
+            Pair(false, output.ifBlank { "Falha ao instalar ferramentas." })
         }
     }
 
