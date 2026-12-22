@@ -450,7 +450,7 @@ object RootManager {
 
     private fun fetchRemoteScript(name: String): String? {
         return try {
-            val url = java.net.URL("https://raw.githubusercontent.com/SysArchX/PhantomBOOT/main/PhoshDualBoot/scripts/$name")
+            val url = java.net.URL("https://raw.githubusercontent.com/SysArchX/PhantomBOOT/main/scripts/$name")
             val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
