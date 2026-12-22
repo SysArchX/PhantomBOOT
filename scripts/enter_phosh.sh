@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.5
+# SCRIPT_VERSION=2.14.6
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1285,6 +1285,22 @@ for _i in $(seq 1 10); do
 done
 [ -n "$WLAN_IF" ] || WLAN_IF="wlan0"
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
+# Garante que o pacote 'iw' esteja instalado (necessario para desativar power management).
+# Sem 'iw', o driver MediaTek ativa power_save ao conectar e o Wi-Fi morre em ~1 min.
+if ! command -v iw >/dev/null 2>&1; then
+    if [ -x /usr/bin/apt-get ]; then
+        log_inner "iw ausente; tentando instalar via apt (timeout 30s)..."
+        timeout 30 apt-get install -y --no-install-recommends iw 2>&1 | tail -5 || true
+    fi
+fi
+# Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
+_power_save_off() {
+    if command -v iw >/dev/null 2>&1; then
+        _power_save_off
+    fi
+    _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+    [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
+}
 log_inner "firmware: /vendor/firmware=$(ls /vendor/firmware 2>/dev/null | wc -l) /lib/firmware=$(ls /lib/firmware 2>/dev/null | wc -l)"
 # Tenta subir a interface mesmo se o nome veio do fallback.
 if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
@@ -1331,7 +1347,7 @@ sleep 0.5
 rfkill unblock all 2>/dev/null || true
 rfkill unblock wifi 2>/dev/null || true
 ip link set "$WLAN_IF" up 2>/dev/null || true
-iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+_power_save_off
 # Desativa suspensao de energia do chip Wi-Fi (MediaTek entra em sleep e some).
 _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
 [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
@@ -1443,7 +1459,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             rfkill unblock all 2>/dev/null || true
             rfkill unblock wifi 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            _power_save_off
             _mout="$(nmcli device set "$WLAN_IF" managed yes 2>&1)"
             log_inner "nmcli set managed ($_try): ${_mout:-ok}"
             nmcli networking on 2>/dev/null || true
@@ -1514,7 +1530,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             # Desativa power management no driver MediaTek apos conexao.
             # O driver reativa power save quando conecta; sem isso o chip
             # dorme apos ~2 min e o Wi-Fi morre.
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            _power_save_off
             for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
                 nmcli connection modify "$_wcn" 802-11-wireless.powersave 2 2>/dev/null || true
             done
@@ -1574,7 +1590,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             sleep 6
             rfkill unblock all 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            _power_save_off
             nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
             nmcli networking on 2>/dev/null || true
             nmcli radio wifi on 2>/dev/null || true
@@ -1669,7 +1685,7 @@ fi
             rfkill unblock all 2>/dev/null || true
             rfkill unblock wifi 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            _power_save_off
             stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
             sleep 3
             nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
@@ -1685,7 +1701,7 @@ fi
         # Manutencao suave: interface up, power_save off, runtime PM on.
         # NAO resetar o chip (wmtWifi) - isso mata o Wi-Fi.
         ip link set "$WLAN_IF" up 2>/dev/null || true
-        iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+        _power_save_off
         # Tenta reconectar se nao estiver conectado por mais de 30s.
         if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; then
             if [ "$_disconnected_since" = "0" ]; then
@@ -1698,7 +1714,7 @@ fi
                 rfkill unblock all 2>/dev/null || true
                 rfkill unblock wifi 2>/dev/null || true
                 ip link set "$WLAN_IF" up 2>/dev/null || true
-                iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+                _power_save_off
                 nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
                 nmcli networking on 2>/dev/null || true
                 nmcli radio wifi on 2>/dev/null || true
@@ -1730,7 +1746,7 @@ fi
                     fi
                 fi
                 # Desativa power management apos reconexao do watchdog.
-                iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+                _power_save_off
                 # Forca gateway apos reconexao do watchdog.
                 _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
                 if [ -z "$_gw" ]; then
@@ -1766,7 +1782,7 @@ fi
         else
             _disconnected_since=0
             # Desativa power management (MediaTek reativa ao conectar).
-            iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            _power_save_off
             # Garante rota default (main + tabelas de policy routing) mesmo quando conectado.
             _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
             if [ -z "$_gw" ]; then
