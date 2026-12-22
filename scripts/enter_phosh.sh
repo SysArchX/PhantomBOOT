@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.0
+# SCRIPT_VERSION=2.14.1
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -893,6 +893,30 @@ fi
 export LANG=pt_BR.UTF-8
 export LC_ALL=pt_BR.UTF-8
 log_inner "locale: $(locale 2>/dev/null | tr '\n' ' ')"
+
+# Botao "Voltar ao Android": script + atalho no menu do Phosh.
+# Cria um gatilho em /tmp/run-out (bind-mounted para $RUN_DIR no Android);
+# o watchdog panic_button.sh detecta e executa exit_phosh.sh.
+cat > /usr/local/bin/exit-to-android <<'EXIT2AND'
+#!/bin/sh
+# Volta ao Android (PhoshDualBoot).
+echo 1 > /tmp/run-out/exit-trigger 2>/dev/null || true
+# Fallback: tenta tambem via caminho alternativo.
+[ -w /tmp/run-out/exit-trigger ] || echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
+EXIT2AND
+chmod 0755 /usr/local/bin/exit-to-android 2>/dev/null || true
+mkdir -p /usr/share/applications 2>/dev/null || true
+cat > /usr/share/applications/exit-to-android.desktop <<'DESKTOPEOF'
+[Desktop Entry]
+Type=Application
+Name=Voltar ao Android
+Comment=Encerra o Phosh e retorna ao One UI
+Exec=/usr/local/bin/exit-to-android
+Icon=system-log-out
+Terminal=false
+Categories=System;
+DESKTOPEOF
+log_inner "botao 'Voltar ao Android' instalado em /usr/share/applications"
 
 # Quando nao ha --mount-proc, garante /proc util dentro do PID namespace.
 if [ "${PHOSH_IN_PIDNS:-0}" = "1" ]; then
