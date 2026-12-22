@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.1
+# SCRIPT_VERSION=2.14.2
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1570,6 +1570,11 @@ if [ -x /usr/sbin/NetworkManager ]; then
             echo "--- /dev/wmtWifi ---"; ls -l /dev/wmtWifi 2>&1; cat /dev/wmtWifi 2>&1 || true
             echo "--- nmcli general ---"; nmcli general status 2>&1
             echo "--- nmcli device status ---"; nmcli device status 2>&1
+            echo "--- ip rule ---"; ip rule show 2>&1
+            echo "--- ip route (main) ---"; ip route show table main 2>&1
+            echo "--- ip route (all tables) ---"; ip route show table all 2>&1 | head -40
+            echo "--- ping 1.1.1.1 ---"; ping -c 2 -W 3 1.1.1.1 2>&1
+            echo "--- ping 8.8.8.8 ---"; ping -c 2 -W 3 8.8.8.8 2>&1
             echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1
             echo "--- nmcli device wifi list ---"; nmcli device wifi list 2>&1
             echo "--- nmcli connection ---"; nmcli connection show 2>&1
