@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.6
+# SCRIPT_VERSION=2.14.7
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -802,8 +802,8 @@ fi
 if ! command -v iw >/dev/null 2>&1; then
     cat > /usr/local/bin/iw <<'IWW'
 #!/bin/sh
-case "$*" in
-    *"set power_save off"*) _if="$(echo "$*" | awk '{print $3}')"; echo off > /sys/class/net/$_if/device/power/control 2>/dev/null; exit 0 ;;
+    case "$*" in
+    *"set power_save off"*) _if="$(echo "$*" | awk '{print $2}')"; echo on > /sys/class/net/$_if/device/power/control 2>/dev/null; exit 0 ;;
     *"scan"*) echo "SSID: (scan indisponivel - use nmcli)"; exit 0 ;;
     *) exit 0 ;;
 esac
@@ -816,10 +816,9 @@ REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-49ae688e43baec746d5e939d7667bdef}"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
 REPORT_DIR=/tmp/phosh-report
 mkdir -p "$REPORT_DIR" /var/log /run
-# Limpeza de pacotes residuais de testes anteriores.
+# Limpeza de pacotes residuais de testes anteriores (em background, nao bloqueia o boot).
 if command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y foot konsole sxmo-utils sway waybar wofi lisgd wvkbd plasma-mobile kwin-wayland >/tmp/run-out/pkg-purge.log 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >>/tmp/run-out/pkg-purge.log 2>&1 || true
+    ( DEBIAN_FRONTEND=noninteractive apt-get purge -y foot konsole sxmo-utils sway waybar wofi lisgd wvkbd plasma-mobile kwin-wayland >/tmp/run-out/pkg-purge.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >>/tmp/run-out/pkg-purge.log 2>&1 ) &
 fi
 
 upload_file() {
@@ -1231,8 +1230,8 @@ else
     if [ ! -f /tmp/run-out/.elogind-tried ]; then
         : > /tmp/run-out/.elogind-tried
         if command -v apt-get >/dev/null 2>&1; then
-            log_inner "elogind ausente; tentando instalar via apt-get..."
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends elogind >/tmp/run-out/elogind-install.log 2>&1 || true
+            log_inner "elogind ausente; tentando instalar via apt-get (timeout 20s)..."
+            timeout 20 apt-get install -y --no-install-recommends elogind >/tmp/run-out/elogind-install.log 2>&1 || true
             if command -v elogind >/dev/null 2>&1; then
                 _ELOGIND="$(command -v elogind)"
             elif [ -x /usr/lib/elogind/elogind ]; then
@@ -1296,10 +1295,17 @@ fi
 # Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
 _power_save_off() {
     if command -v iw >/dev/null 2>&1; then
-        _power_save_off
+        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+    fi
+    if command -v nmcli >/dev/null 2>&1; then
+        nmcli device set "$WLAN_IF" powersave 2 >/dev/null 2>&1 || true
     fi
     _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
     [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
+    for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
+        [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
+    done
 }
 log_inner "firmware: /vendor/firmware=$(ls /vendor/firmware 2>/dev/null | wc -l) /lib/firmware=$(ls /lib/firmware 2>/dev/null | wc -l)"
 # Tenta subir a interface mesmo se o nome veio do fallback.
@@ -1886,8 +1892,8 @@ if ! command -v squeekboard >/dev/null 2>&1; then
     if [ ! -f /tmp/run-out/.squeekboard-tried ]; then
         : > /tmp/run-out/.squeekboard-tried
         if command -v apt-get >/dev/null 2>&1; then
-            log_inner "squeekboard ausente; tentando instalar via apt-get..."
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends squeekboard >/tmp/run-out/squeekboard-install.log 2>&1 || true
+            log_inner "squeekboard ausente; tentando instalar via apt-get (timeout 20s)..."
+            timeout 20 apt-get install -y --no-install-recommends squeekboard >/tmp/run-out/squeekboard-install.log 2>&1 || true
             if command -v squeekboard >/dev/null 2>&1; then
                 log_inner "squeekboard instalado: $(command -v squeekboard)"
             else
@@ -2002,12 +2008,12 @@ if ! command -v pipewire >/dev/null 2>&1 || ! command -v aplay >/dev/null 2>&1 |
             ) &
             _aptpid=$!
             _aptwait=0
-            while kill -0 "$_aptpid" 2>/dev/null && [ "$_aptwait" -lt 120 ]; do
+            while kill -0 "$_aptpid" 2>/dev/null && [ "$_aptwait" -lt 30 ]; do
                 sleep 1; _aptwait=$((_aptwait + 1))
             done
             if kill -0 "$_aptpid" 2>/dev/null; then
                 kill "$_aptpid" 2>/dev/null || true
-                log_inner "aviso: instalacao de audio excedeu 120s; abortada"
+                log_inner "aviso: instalacao de audio excedeu 30s; abortada"
             else
                 log_inner "audio: tentativa de instalacao concluida (veja apt-install.log)"
             fi

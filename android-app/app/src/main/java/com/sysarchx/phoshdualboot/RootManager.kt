@@ -706,7 +706,7 @@ object RootManager {
         onProgress: (String, Float) -> Unit,
     ): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        val packages = "phosh-core phoc squeekboard"
+        val packages = "phosh-core phoc squeekboard iw"
         val mountPoint = "$BASE_DIR/mnt"
         val progressFile = "$mountPoint/tmp/pkg-progress.txt"
         val script = buildString {
