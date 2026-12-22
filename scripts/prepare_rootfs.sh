@@ -174,7 +174,17 @@ apt-get install -y --no-install-recommends \
     gstreamer1.0-plugins-bad \
     gstreamer1.0-libav \
     fonts-noto \
-    fonts-noto-color-emoji
+    fonts-noto-color-emoji \
+    fastfetch \
+    htop \
+    btop \
+    neofetch \
+    vim \
+    nano \
+    curl \
+    wget \
+    git \
+    tmux
 
 # Garante os grupos usados por DRM (/dev/dri) e entrada (/dev/input).
 for grp in video input render audio; do

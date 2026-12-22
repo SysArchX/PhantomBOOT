@@ -675,6 +675,8 @@ object RootManager {
         // Sempre regrava os scripts mais recentes (GitHub, com fallback para assets).
         val scripts = installScriptsLatest(context)
         if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
+        // Garante que o pacote 'iw' exista na imagem (evita Wi-Fi morrer em ~1 min).
+        ensureIw(context)
         val binaries = installBinaries(context)
         if (!binaries.first) return Pair(false, binaries.second ?: "Falha ao instalar binários.")
         setSelectedEnvironment(environment)
@@ -800,20 +802,22 @@ object RootManager {
             append("mkdir -p $mountPoint/tmp\n")
             append(": > $progressFile\n")
             append("printf 'STAGE:updating\\nTOTAL:0\\nDONE:0\\n' > $progressFile\n")
-            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update'\n")
-            append("PLAN=\$(chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get install -s --no-install-recommends $pkgStr' | awk '\''/^Inst /{n++} END{print n+0}'\'')\n")
-            append("printf 'STAGE:installing\\nTOTAL:%s\\nDONE:0\\n' \"\$PLAN\" > $progressFile\n")
-            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends $pkgStr > /tmp/tools-install.log 2>&1' &\n")
-            append("APTPID=\$!\n")
-            append("while kill -0 \$APTPID 2>/dev/null; do\n")
-            append("  DONE=\$(awk '/^Unpacking /{n++} END{print n+0}' $mountPoint/tmp/tools-install.log 2>/dev/null)\n")
-            append("  printf 'STAGE:installing\\nTOTAL:%s\\nDONE:%s\\n' \"\$PLAN\" \"\$DONE\" > $progressFile\n")
-            append("  sleep 1\n")
+            append("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update' 2>&1 | tail -2 || true\n")
+            append("printf 'STAGE:installing\\nTOTAL:${packages.size}\\nDONE:0\\n' > $progressFile\n")
+            append(": > $mountPoint/tmp/tools-install.log\n")
+            append("_ok=0\n")
+            append("for _p in $pkgStr; do\n")
+            append("  printf 'PKG:%s\\n' \"\$_p\" >> $mountPoint/tmp/tools-install.log\n")
+            append("  if chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c \"apt-get install -y --no-install-recommends \$_p\" >> $mountPoint/tmp/tools-install.log 2>&1; then\n")
+            append("    echo \"OK: \$_p\" >> $mountPoint/tmp/tools-install.log\n")
+            append("    _ok=\$((_ok + 1))\n")
+            append("  else\n")
+            append("    echo \"FAIL: \$_p\" >> $mountPoint/tmp/tools-install.log\n")
+            append("  fi\n")
+            append("  printf 'STAGE:installing\\nTOTAL:${packages.size}\\nDONE:%s\\n' \"\$_ok\" > $progressFile\n")
             append("done\n")
-            append("wait \$APTPID\n")
-            append("APTEXIT=\$?\n")
-            append("printf 'STAGE:done\\nTOTAL:%s\\nDONE:%s\\nEXIT:%s\\n' \"\$PLAN\" \"\$PLAN\" \"\$APTEXIT\" > $progressFile\n")
-            append("if [ \"\$APTEXIT\" -ne 0 ]; then cat $mountPoint/tmp/tools-install.log >&2 || true; exit 1; fi\n")
+            append("printf 'STAGE:done\\nTOTAL:${packages.size}\\nDONE:%s\\nEXIT:0\\n' \"\$_ok\" > $progressFile\n")
+            append("if [ \"\$_ok\" -eq 0 ]; then cat $mountPoint/tmp/tools-install.log >&2 || true; exit 1; fi\n")
             append("sync\n")
             append("umount $mountPoint 2>/dev/null || true\n")
             append("if [ -f /tmp/phoshdualboot-loop ]; then losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop; fi\n")
@@ -851,6 +855,52 @@ object RootManager {
         } else {
             Pair(false, output.ifBlank { "Falha ao instalar ferramentas." })
         }
+    }
+
+    /** Garante que o pacote 'iw' esteja instalado na imagem (necessario para o Wi-Fi nao morrer). */
+    fun ensureIw(context: Context): Pair<Boolean, String> {
+        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
+        // Verifica se ja existe.
+        val check = Shell.cmd("chroot $BASE_DIR/mnt /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v iw' 2>/dev/null || true").exec()
+        // Se o chroot nao esta montado, monta.
+        val mountPoint = "$BASE_DIR/mnt"
+        val alreadyMounted = Shell.cmd("mountpoint -q $mountPoint 2>/dev/null && echo yes || echo no").exec().getOut().firstOrNull() == "yes"
+        if (!alreadyMounted) {
+            val loop = Shell.cmd("losetup -f --show $IMAGE_PATH").exec().getOut().firstOrNull() ?: return Pair(false, "Sem loop device.")
+            Shell.cmd("mkdir -p $mountPoint; mount -t ext4 -o rw,noatime $loop $mountPoint").exec()
+            Shell.cmd("echo $loop > /tmp/phoshdualboot-loop").exec()
+        }
+        val iwPath = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v iw' 2>/dev/null || true").exec().getOut().firstOrNull()?.trim() ?: ""
+        if (iwPath.isNotEmpty()) {
+            if (!alreadyMounted) { Shell.cmd("umount $mountPoint 2>/dev/null || true").exec(); Shell.cmd("losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop").exec() }
+            return Pair(true, "iw ja instalado.")
+        }
+        // Instala iw.
+        Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update' 2>&1 | tail -3").exec()
+        val r = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends iw' 2>&1 | tail -5").exec()
+        val ok = r.isSuccess
+        if (!alreadyMounted) { Shell.cmd("sync; umount $mountPoint 2>/dev/null || true").exec(); Shell.cmd("losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop").exec() }
+        return if (ok) Pair(true, "iw instalado.") else Pair(false, (r.out + r.err).joinToString("\n"))
+    }
+
+    /** Pesquisa pacotes disponiveis no repositorio Debian da imagem. */
+    fun searchPackages(context: Context, query: String): List<String> {
+        if (!requestRoot()) return emptyList()
+        val mountPoint = "$BASE_DIR/mnt"
+        val alreadyMounted = Shell.cmd("mountpoint -q $mountPoint 2>/dev/null && echo yes || echo no").exec().getOut().firstOrNull() == "yes"
+        if (!alreadyMounted) {
+            val loop = Shell.cmd("losetup -f --show $IMAGE_PATH").exec().getOut().firstOrNull() ?: return emptyList()
+            Shell.cmd("mkdir -p $mountPoint; mount -t ext4 -o rw,noatime $loop $mountPoint").exec()
+            Shell.cmd("echo $loop > /tmp/phoshdualboot-loop").exec()
+        }
+        val q = query.trim()
+        val cmd = if (q.isEmpty()) "apt-cache search . 2>/dev/null | head -n 200" else "apt-cache search $q 2>/dev/null | head -n 200"
+        val out = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c '$cmd'").exec().getOut()
+        if (!alreadyMounted) {
+            Shell.cmd("umount $mountPoint 2>/dev/null || true").exec()
+            Shell.cmd("losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop").exec()
+        }
+        return out.map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     fun isLaunchAlive(): Boolean {

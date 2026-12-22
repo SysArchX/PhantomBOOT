@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.7
+# SCRIPT_VERSION=2.14.8
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -1288,10 +1288,17 @@ log_inner "interface Wi-Fi detectada: $WLAN_IF"
 # Sem 'iw', o driver MediaTek ativa power_save ao conectar e o Wi-Fi morre em ~1 min.
 if ! command -v iw >/dev/null 2>&1; then
     if [ -x /usr/bin/apt-get ]; then
-        log_inner "iw ausente; tentando instalar via apt (timeout 30s)..."
-        timeout 30 apt-get install -y --no-install-recommends iw 2>&1 | tail -5 || true
+        log_inner "iw ausente; tentando instalar via apt (ate 3 tentativas)..."
+        for _iwtry in 1 2 3; do
+            command -v iw >/dev/null 2>&1 && break
+            log_inner "iw: tentativa $_iwtry/3"
+            timeout 20 apt-get update >/dev/null 2>&1 || true
+            timeout 40 apt-get install -y --no-install-recommends iw 2>&1 | tail -3 || true
+            sleep 2
+        done
     fi
 fi
+log_inner "iw: $(command -v iw 2>/dev/null || echo AUSENTE) $(iw --version 2>&1 | head -1)"
 # Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
 _power_save_off() {
     if command -v iw >/dev/null 2>&1; then
@@ -1668,6 +1675,15 @@ else
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
+# Keeper de power save: desativa 802.11 power management a cada 10s (MediaTek reativa ao conectar).
+(
+    sleep 10
+    while true; do
+        ip link set "$WLAN_IF" up 2>/dev/null || true
+        _power_save_off
+        sleep 10
+    done
+) &
 # Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
 # IMPORTANTE: NAO resetar o chip MediaTek aqui. O reset anterior (echo 0/1 em
 # /dev/wmtWifi) disparava falsamente (NO-CARRIER e normal quando desconectado)
