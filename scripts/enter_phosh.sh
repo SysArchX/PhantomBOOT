@@ -558,6 +558,10 @@ fi
 
 SERVICES_STOPPED=1
 
+# Forca retorno a Home do Android antes de parar os compositores (evita overlay de jogos 3D).
+am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
+sleep 1.2
+
 # Para o compositor primeiro (libera DRM master). Mantemos zygote por padrao
 # porque parar o framework pode causar reboot em alguns Samsung/One UI.
 # Defina PHOSH_STOP_ZYGOTE=1 apenas para teste se precisar liberar mais memoria.
@@ -569,6 +573,12 @@ if [ -s "$RUN_DIR/stopped_hwc" ]; then
 fi
 if [ -f "$RUN_DIR/needs_surfaceflinger" ]; then
     stop_and_wait surfaceflinger
+fi
+# Limpa camadas/compressao AFBC deixadas por jogos 3D no mediatek-drm.
+if [ -w /sys/class/graphics/fb0/blank ]; then
+    echo 1 > /sys/class/graphics/fb0/blank 2>/dev/null || true
+    sleep 0.2
+    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || true
 fi
 if [ "${PHOSH_STOP_ZYGOTE:-0}" = "1" ]; then
     log "PHOSH_STOP_ZYGOTE=1: parando zygote (modo agressivo)"
@@ -1485,7 +1495,7 @@ for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
     fi
 done
 if [ -x /usr/sbin/NetworkManager ]; then
-    stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
+    stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
         sleep 5
@@ -1567,6 +1577,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             _power_save_off
             for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
                 nmcli connection modify "$_wcn" 802-11-wireless.powersave 2 2>/dev/null || true
+                nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
             done
             # Forca gateway se o DHCP nao configurou (problema comum em roteadores).
             _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
@@ -1594,7 +1605,14 @@ if [ -x /usr/sbin/NetworkManager ]; then
                 nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
+                nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
             done
+            # Keepalive leve para impedir dormencia DTIM do firmware MediaTek.
+            ( while :; do
+                _gwka="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
+                [ -n "$_gwka" ] && ping -i 10 -W 2 "$_gwka" >/dev/null 2>&1 || true
+                sleep 10
+              done ) &
             # Aplica rota default em todas as tabelas de roteamento (main + tabelas
             # de policy routing do Android), para que o trafego do usuario (uid 1000)
             # encontre a rota default. Sem isso, a regra 32000 (unreachable) do
@@ -1620,7 +1638,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
             pkill -x NetworkManager 2>/dev/null || true
             sleep 2
-            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >/tmp/run-out/nm.log 2>&1 &
+            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
             sleep 6
             rfkill unblock all 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
@@ -1692,7 +1710,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
 else
     log_inner "aviso: NetworkManager ausente; iniciando wpa_supplicant direto"
     if [ -x /usr/sbin/wpa_supplicant ]; then
-        /usr/sbin/wpa_supplicant -u -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant >/tmp/run-out/wpa.log 2>&1 &
+        /usr/sbin/wpa_supplicant -u -dd -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant 2>&1 | tee -a /tmp/run-out/wpa.log /data/local/linux/last_wifi_session.log >/dev/null &
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
@@ -1958,9 +1976,9 @@ if command -v pipewire >/dev/null 2>&1; then
         _final_sink="$(_user_run 'pactl list short sinks' | awk '$2 !~ /auto_null/ {print $2; exit}')"
         [ -z "$_final_sink" ] && _final_sink="$(_user_run 'pactl list short sinks' | awk 'NR==1{print $2}')"
         [ -n "$_final_sink" ] && _user_run "pactl set-default-sink $_final_sink" >/dev/null 2>&1 || true
-        # Volume maximo, unmute e resume do sink.
+        # Volume inicial 45%, unmute e resume do sink.
         if [ -n "$_final_sink" ]; then
-            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
+            _user_run "pactl set-sink-volume $_final_sink 45%" >/dev/null 2>&1 || true
             _user_run "pactl set-sink-mute $_final_sink 0" >/dev/null 2>&1 || true
             _user_run "pactl suspend-sink $_final_sink 0" >/dev/null 2>&1 || true
                 # Tenta selecionar a porta do speaker, se existir.
@@ -1968,19 +1986,7 @@ if command -v pipewire >/dev/null 2>&1; then
             _spk_port="$( _user_run "pactl list sinks" 2>/dev/null | grep -ioE 'analog-output-speaker|speaker|headphones' | head -1)"
             [ -n "$_spk_port" ] && _user_run "pactl set-sink-port $_final_sink $_spk_port" >/dev/null 2>&1 || true
             # Garante que o sink esta ativo (nao suspenso).
-            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
-            sleep 0.5
-            # Teste de audio: toca um beep curto para verificar se o speaker funciona.
-            if command -v speaker-test >/dev/null 2>&1; then
-                _user_run "timeout 2 speaker-test -t sine -f 1000 -l 1 >/tmp/run-out/speaker-test.log 2>&1" || true
-                log_inner "audio: speaker-test executado (veja speaker-test.log)"
-            elif command -v aplay >/dev/null 2>&1; then
-                # Gera um beep via /dev/zero + aplay (fallback).
-                _user_run "(printf '\\x00' | head -c 4800; printf '\\xff' | head -c 4800) | aplay -f U8 -r 8000 -c 1 >/tmp/run-out/aplay-test.log 2>&1" || true
-                log_inner "audio: aplay test executado (veja aplay-test.log)"
-            fi
-            # Re-aplica volume apos o teste.
-            _user_run "pactl set-sink-volume $_final_sink 100%" >/dev/null 2>&1 || true
+            _user_run "pactl set-sink-volume $_final_sink 45%" >/dev/null 2>&1 || true
             _user_run "pactl set-sink-mute $_final_sink 0" >/dev/null 2>&1 || true
         fi
         log_inner "audio: pactl=$(_user_run 'pactl list short sinks' | tr '\n' ' ')"
@@ -2559,6 +2565,10 @@ _upload_via_chroot() {
             echo "---- $_f ----"
             tail -n 250 "$_f" 2>/dev/null || true
         done
+        if [ -f /data/local/linux/last_wifi_session.log ]; then
+            echo "---- /data/local/linux/last_wifi_session.log ----"
+            tail -n 250 /data/local/linux/last_wifi_session.log 2>/dev/null || true
+        fi
     } > "$_src/android-$_tag.txt" 2>/dev/null
     _un="${REPORT_ID}-android-${_tag}.log"
     if [ -x "$MNT/usr/bin/curl" ]; then
