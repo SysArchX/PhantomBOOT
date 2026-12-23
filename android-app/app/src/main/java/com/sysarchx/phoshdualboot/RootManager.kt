@@ -383,66 +383,67 @@ object RootManager {
         return availableKb?.times(1024L) ?: 0L
     }
 
+    private fun writeScriptToCache(context: Context, name: String, content: String): java.io.File {
+        val dir = java.io.File(context.cacheDir, "scripts")
+        if (!dir.exists()) dir.mkdirs()
+        val f = java.io.File(dir, name)
+        f.writeText(content, Charsets.UTF_8)
+        return f
+    }
+
     private fun installScripts(context: Context): Pair<Boolean, String?> {
         return try {
-            val delimiter = "PHOSHDUALBOOT_EOF_${System.nanoTime()}"
-            val builder = StringBuilder()
-            builder.append("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)} || exit 1\n")
+            val dirResult = Shell.cmd("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)}").exec()
+            if (!dirResult.isSuccess) {
+                return Pair(false, (dirResult.out + dirResult.err).joinToString("\n").ifBlank { "Falha ao criar diretórios." })
+            }
             for (name in ALL_SCRIPTS) {
-                val raw = context.assets.open(name).bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }.replace("\r\n", "\n")
-                if (raw.contains(delimiter)) {
-                    return Pair(false, "Delimitador de script inválido.")
+                val raw = try {
+                    context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }.replace("\r\n", "\n")
+                } catch (t: Throwable) {
+                    return Pair(false, t.message ?: "Falha ao ler asset $name.")
                 }
-                builder.append("cat > ${q("$SCRIPTS_DIR/$name")} <<'$delimiter'\n")
-                builder.append(raw)
-                if (!raw.endsWith("\n")) builder.append('\n')
-                builder.append("$delimiter\n")
-                builder.append("chmod 0755 ${q("$SCRIPTS_DIR/$name")} || exit 1\n")
-                builder.append("chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true\n")
+                val cache = writeScriptToCache(context, name, raw)
+                val r = Shell.cmd(
+                    "cp ${q(cache.absolutePath)} ${q("$SCRIPTS_DIR/$name")} && " +
+                        "chmod 0755 ${q("$SCRIPTS_DIR/$name")} && " +
+                        "chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true"
+                ).exec()
+                if (!r.isSuccess) {
+                    return Pair(false, (r.out + r.err).joinToString("\n").ifBlank { "Falha ao instalar $name." })
+                }
             }
-            builder.append("echo $DEVICE_SCRIPTS_MARKER\n")
-
-            val result = Shell.cmd(builder.toString()).exec()
-            val output = (result.out + result.err).joinToString("\n")
-            if (result.isSuccess && output.contains(DEVICE_SCRIPTS_MARKER)) {
-                Pair(true, null)
-            } else {
-                Pair(false, output.ifBlank { "Falha ao instalar scripts." })
-            }
+            Pair(true, null)
         } catch (t: Throwable) {
-            Pair(false, t.message ?: "Falha ao ler assets de scripts.")
+            Pair(false, t.message ?: "Falha ao instalar scripts.")
         }
     }
 
     /** Instala os scripts mais recentes baixados do GitHub (raw), com fallback para assets. */
     fun installScriptsLatest(context: Context): Pair<Boolean, String?> {
         return try {
-            val delimiter = "PHOSHDUALBOOT_EOF_${System.nanoTime()}"
-            val builder = StringBuilder()
-            builder.append("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)} || exit 1\n")
+            val dirResult = Shell.cmd("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)}").exec()
+            if (!dirResult.isSuccess) {
+                return Pair(false, (dirResult.out + dirResult.err).joinToString("\n").ifBlank { "Falha ao criar diretórios." })
+            }
             for (name in ALL_SCRIPTS) {
-                val raw = fetchRemoteScript(name) ?: context.assets.open(name).bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }.replace("\r\n", "\n")
-                if (raw.contains(delimiter)) {
-                    return Pair(false, "Delimitador de script inválido.")
+                val remote = fetchRemoteScript(name)
+                val raw = remote ?: try {
+                    context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }.replace("\r\n", "\n")
+                } catch (t: Throwable) {
+                    return Pair(false, t.message ?: "Falha ao ler asset $name.")
                 }
-                builder.append("cat > ${q("$SCRIPTS_DIR/$name")} <<'$delimiter'\n")
-                builder.append(raw)
-                if (!raw.endsWith("\n")) builder.append('\n')
-                builder.append("$delimiter\n")
-                builder.append("chmod 0755 ${q("$SCRIPTS_DIR/$name")} || exit 1\n")
-                builder.append("chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true\n")
+                val cache = writeScriptToCache(context, name, raw)
+                val r = Shell.cmd(
+                    "cp ${q(cache.absolutePath)} ${q("$SCRIPTS_DIR/$name")} && " +
+                        "chmod 0755 ${q("$SCRIPTS_DIR/$name")} && " +
+                        "chown 0:0 ${q("$SCRIPTS_DIR/$name")} 2>/dev/null || true"
+                ).exec()
+                if (!r.isSuccess) {
+                    return Pair(false, (r.out + r.err).joinToString("\n").ifBlank { "Falha ao instalar $name." })
+                }
             }
-            builder.append("echo $DEVICE_SCRIPTS_MARKER\n")
-
-            val result = Shell.cmd(builder.toString()).exec()
-            val output = (result.out + result.err).joinToString("\n")
-            if (result.isSuccess && output.contains(DEVICE_SCRIPTS_MARKER)) {
-                Pair(true, null)
-            } else {
-                Pair(false, output.ifBlank { "Falha ao instalar scripts." })
-            }
+            Pair(true, null)
         } catch (t: Throwable) {
             Pair(false, t.message ?: "Falha ao instalar scripts.")
         }
