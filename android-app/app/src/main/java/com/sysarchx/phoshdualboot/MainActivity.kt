@@ -383,7 +383,7 @@ private fun PhoshApp() {
                 Column {
                     Text(
                         "PhantomBOOT",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Spacer(Modifier.height(2.dp))
@@ -443,63 +443,106 @@ private fun PhoshApp() {
                 }
             }
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(12.dp))
 
             Button(
                 onClick = { showConfirm = true },
                 enabled = status.ready && phase == Phase.READY && !importing,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
             ) {
-                Text("Iniciar Debian Phosh", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Iniciar Debian Phosh", fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BottomAction(Icons.Rounded.Wifi, "Wi-Fi", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
-                    wifiSsid = ""
-                    wifiPassword = ""
-                    wifiMsg = null
-                    showWifi = true
-                }
-                BottomAction(Icons.Rounded.SdStorage, "Importar", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
-                    picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*"))
-                }
-                BottomAction(Icons.Rounded.Terminal, "Logs", phase != Phase.LAUNCHING, modifier = Modifier.weight(1f)) {
-                    scope.launch {
-                        val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT log", report))
-                        android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-                BottomAction(Icons.Rounded.Refresh, "Scripts", phase == Phase.READY, modifier = Modifier.weight(1f)) {
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
-                        android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
-                        if (r.first) {
-                            withContext(Dispatchers.IO) { refresh(false) }
+            Spacer(Modifier.height(16.dp))
+            Text("Ações", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ActionCard(
+                    icon = Icons.Rounded.Wifi,
+                    title = "Wi-Fi",
+                    subtitle = "Redes salvas",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = {
+                        wifiSsid = ""
+                        wifiPassword = ""
+                        wifiMsg = null
+                        showWifi = true
+                    },
+                )
+                ActionCard(
+                    icon = Icons.Rounded.SdStorage,
+                    title = "Importar",
+                    subtitle = "Imagem Linux",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = { picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*")) },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ActionCard(
+                    icon = Icons.Rounded.Terminal,
+                    title = "Logs",
+                    subtitle = "Copiar relatório",
+                    enabled = phase != Phase.LAUNCHING,
+                    onClick = {
+                        scope.launch {
+                            val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT log", report))
+                            android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
                         }
-                    }
-                }
-                BottomAction(Icons.Rounded.Terminal, "Ferram.", phase == Phase.READY && !importing, modifier = Modifier.weight(1f)) {
-                    toolsQuery = ""
-                    toolsResults = emptyList()
-                    toolsSearching = true
-                    showToolsPicker = true
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, "") }
-                        toolsResults = res
-                        toolsSearching = false
-                    }
-                }
+                    },
+                )
+                ActionCard(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Scripts",
+                    subtitle = "Atualizar",
+                    enabled = phase == Phase.READY,
+                    onClick = {
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
+                            android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
+                            if (r.first) {
+                                withContext(Dispatchers.IO) { refresh(false) }
+                            }
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ActionCard(
+                    icon = Icons.Rounded.Terminal,
+                    title = "Ferramentas",
+                    subtitle = "Pacotes Debian",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = {
+                        toolsQuery = ""
+                        toolsResults = emptyList()
+                        toolsSearching = true
+                        showToolsPicker = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, "") }
+                            toolsResults = res
+                            toolsSearching = false
+                        }
+                    },
+                )
+                ActionCard(
+                    icon = Icons.Rounded.Update,
+                    title = "Atualizar",
+                    subtitle = "App",
+                    enabled = true,
+                    onClick = { checkUpdate(true) },
+                )
             }
 
 
@@ -1078,34 +1121,32 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Status do sistema", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        when {
-                            phase == Phase.CHECKING -> "Verificando…"
-                            status.ready -> "Pronto para dual-boot"
-                            else -> "Configuração pendente"
-                        },
-                        color = if (status.ready) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Box(
-                    modifier = Modifier.size(10.dp).clip(CircleShape)
-                        .background(if (status.ready) StatusGreen else MaterialTheme.colorScheme.outline)
+                Text(
+                    "Status do sistema",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    when {
+                        phase == Phase.CHECKING -> "Verificando…"
+                        status.ready -> "Pronto"
+                        else -> "Pendente"
+                    },
+                    color = if (status.ready) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
-            Spacer(Modifier.height(14.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 StatusTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Android,
-                    label = "Root KernelSU",
+                    label = "Root",
                     value = when {
                         !status.rootChecked -> "..."
                         status.rootGranted -> "OK"
@@ -1117,24 +1158,21 @@ private fun StatusCard(status: DeviceStatus, phase: Phase) {
                 StatusTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Storage,
-                    label = "Imagem Linux",
+                    label = "Imagem",
                     value = if (status.imageFound) formatBytes(status.imageBytes) else "Não",
                     ok = status.imageFound,
                 )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 StatusTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Memory,
-                    label = "Hardware DRM",
-                    value = if (status.drmAvailable) "Disponível" else "Não",
+                    label = "DRM",
+                    value = if (status.drmAvailable) "OK" else "Não",
                     ok = status.drmAvailable,
                 )
                 StatusTile(
                     modifier = Modifier.weight(1f),
                     icon = Icons.Rounded.Terminal,
-                    label = "Auxiliares",
+                    label = "Aux",
                     value = if (status.binariesInstalled) "OK" else "Não",
                     ok = status.binariesInstalled,
                 )
