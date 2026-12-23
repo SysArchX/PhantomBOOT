@@ -895,7 +895,7 @@ object RootManager {
             Shell.cmd("echo $loop > /tmp/phoshdualboot-loop").exec()
         }
         val q = query.trim()
-        val cmd = if (q.isEmpty()) "apt-cache search . 2>/dev/null | head -n 200" else "apt-cache search $q 2>/dev/null | head -n 200"
+        val cmd = if (q.isEmpty()) "apt-cache search . 2>/dev/null | sort | head -n 2000" else "apt-cache search $q 2>/dev/null | sort | head -n 200"
         val out = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c '$cmd'").exec().getOut()
         if (!alreadyMounted) {
             Shell.cmd("umount $mountPoint 2>/dev/null || true").exec()
