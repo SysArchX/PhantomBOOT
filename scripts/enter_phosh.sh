@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.9
+# SCRIPT_VERSION=2.14.11
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -589,11 +589,16 @@ log "Android grafico parado; DRM/KMS livre para o Phosh"
 
 # Wakelock do kernel: impede deep sleep enquanto o zygote esta parado.
 echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
-echo off > /sys/power/autosleep 2>/dev/null || true
+_AUTOSLEEP_OK=0
+echo off > /sys/power/autosleep 2>/dev/null && _AUTOSLEEP_OK=1 || true
 # Desativa o phantom process killer do Android (evita congelar sessao Phosh).
 settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true
 device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true
-log "wakelock do kernel adquirido: phosh_dualboot (autosleep off, phantom killer off)"
+if [ "$_AUTOSLEEP_OK" = "1" ]; then
+    log "wakelock do kernel adquirido: phosh_dualboot (autosleep off, phantom killer off)"
+else
+    log "wakelock do kernel adquirido: phosh_dualboot (autosleep bloqueado por SELinux; wakelock mantem ativo; phantom killer off)"
+fi
 
 # Backup/restore do mixer ALSA antes de parar o audioserver.
 if [ -f "$BASE/alsa_state.txt" ]; then
@@ -920,9 +925,8 @@ cat > /usr/local/bin/exit-to-android <<'EXIT2AND'
 #!/bin/sh
 # Volta ao Android (PhoshDualBoot).
 # Escreve o gatilho em todos os caminhos possiveis.
+mkdir -p /tmp/run-out 2>/dev/null || true
 echo 1 > /tmp/run-out/exit-trigger 2>/dev/null || true
-# Tambem tenta via caminho alternativo.
-echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
 EXIT2AND
 chmod 0755 /usr/local/bin/exit-to-android 2>/dev/null || true
 mkdir -p /usr/share/applications 2>/dev/null || true
@@ -1284,6 +1288,14 @@ for _i in $(seq 1 10); do
 done
 [ -n "$WLAN_IF" ] || WLAN_IF="wlan0"
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
+# Remove wrapper de fallback se um 'iw' real estiver disponivel em outro caminho
+# (evita que /usr/local/bin/iw mascare o binario real instalado pelo apt).
+for _real_iw in /usr/bin/iw /bin/iw /sbin/iw; do
+    if [ -x "$_real_iw" ] && "$_real_iw" --version 2>/dev/null | grep -q 'iw version'; then
+        rm -f /usr/local/bin/iw
+        break
+    fi
+done
 # Garante que o pacote 'iw' esteja instalado (necessario para desativar power management).
 # Sem 'iw', o driver MediaTek ativa power_save ao conectar e o Wi-Fi morre em ~1 min.
 if ! iw --version 2>/dev/null | grep -q 'iw version'; then
@@ -1294,6 +1306,13 @@ if ! iw --version 2>/dev/null | grep -q 'iw version'; then
             log_inner "iw: tentativa $_iwtry/3"
             timeout 20 apt-get update >/dev/null 2>&1 || true
             timeout 40 apt-get install -y --no-install-recommends iw 2>&1 | tail -3 || true
+            # Remove o wrapper de fallback se o apt instalou o 'iw' real.
+            for _real_iw in /usr/bin/iw /bin/iw /sbin/iw; do
+                if [ -x "$_real_iw" ] && "$_real_iw" --version 2>/dev/null | grep -q 'iw version'; then
+                    rm -f /usr/local/bin/iw
+                    break
+                fi
+            done
             sleep 2
         done
     fi
@@ -1822,6 +1841,26 @@ if command -v amixer >/dev/null 2>&1; then
     done
     log_inner "audio: controles MediaTek configurados manualmente"
 fi
+# Ativacao robusta dos controles de rota fisica DL1 -> Alto-falante (MT6789/MT6366).
+# Usa correspondencia por palavra-chave, pois os nomes exatos variam entre firmwares.
+if command -v amixer >/dev/null 2>&1; then
+    for _kw in 'Ext_Speaker_Amp_Switch' 'Speaker_Amp_Switch' 'ADDA_DL_CH1' 'ADDA_DL_CH2' 'DL1_CH1' 'DL1_CH2' 'I2S3_CH1' 'I2S3_CH2'; do
+        # Controles do tipo 'controls' (cset).
+        amixer -c "$_ACARD" controls 2>/dev/null | grep -i "$_kw" | sed "s/.*name='//;s/'.*//" | while IFS= read -r _cname; do
+            [ -n "$_cname" ] || continue
+            amixer -c "$_ACARD" cset "name='$_cname'" on >/dev/null 2>&1 || true
+            amixer -c "$_ACARD" cset "name='$_cname'" 1 >/dev/null 2>&1 || true
+            amixer -c "$_ACARD" cset "name='$_cname'" Open >/dev/null 2>&1 || true
+        done
+        # Controles do tipo 'simple' (sset).
+        amixer -c "$_ACARD" scontrols 2>/dev/null | grep -i "$_kw" | sed -n "s/^Simple mixer control '\(.*\)',[0-9]*$/\1/p" | while IFS= read -r _sname; do
+            [ -n "$_sname" ] || continue
+            amixer -c "$_ACARD" sset "$_sname" on >/dev/null 2>&1 || true
+            amixer -c "$_ACARD" sset "$_sname" 100% unmute >/dev/null 2>&1 || true
+        done
+    done
+    log_inner "audio: rota DL1->Speaker (MT6366) ativada por palavra-chave"
+fi
 # Unmute/volume dos controles do speaker (tenta apenas controles existentes).
 if command -v amixer >/dev/null 2>&1; then
     amixer -c "$_ACARD" scontrols 2>/dev/null | sed -n "s/^Simple mixer control '\(.*\)',[0-9]*$/\1/p" | while IFS= read -r _ctl; do
@@ -2016,19 +2055,19 @@ log_inner "backlight ajustado para o maximo"
 # CSS para o notch: empurra a barra inteira para baixo do notch central e margem segura nos cantos.
 cat > /etc/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
+phosh-top-panel .clock { margin-right: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-3.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
+phosh-top-panel .clock { margin-right: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
 cat > /home/user/.config/gtk-4.0/gtk.css <<'GTKCSS'
 phosh-top-panel { padding-top: 46px; padding-left: 20px; padding-right: 20px; min-height: 74px; }
-phosh-top-panel .clock { margin-right: 140px; margin-end: 140px; }
+phosh-top-panel .clock { margin-right: 140px; }
 * { box-shadow: none; text-shadow: none; }
 window, dialog { border-radius: 0; }
 GTKCSS
