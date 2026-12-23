@@ -469,90 +469,60 @@ private fun PhoshApp() {
             Text("Ações", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Wifi,
-                        title = "Wi-Fi",
-                        subtitle = "Redes salvas",
-                        enabled = phase == Phase.READY && !importing,
-                        onClick = {
-                            wifiSsid = ""
-                            wifiPassword = ""
-                            wifiMsg = null
-                            showWifi = true
-                        },
-                    )
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.SdStorage,
-                        title = "Importar",
-                        subtitle = "Imagem Linux",
-                        enabled = phase == Phase.READY && !importing,
-                        onClick = { picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*")) },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Terminal,
-                        title = "Logs",
-                        subtitle = "Copiar relatório",
-                        enabled = phase != Phase.LAUNCHING,
-                        onClick = {
-                            scope.launch {
-                                val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
-                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT log", report))
-                                android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                    )
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Refresh,
-                        title = "Scripts",
-                        subtitle = "Atualizar",
-                        enabled = phase == Phase.READY,
-                        onClick = {
-                            scope.launch {
-                                val r = withContext(Dispatchers.IO) { RootManager.installScriptsLatest(context) }
-                                android.widget.Toast.makeText(context, if (r.first) "Scripts atualizados" else (r.second ?: "Falha"), android.widget.Toast.LENGTH_SHORT).show()
-                                if (r.first) {
-                                    withContext(Dispatchers.IO) { refresh(false) }
-                                }
-                            }
-                        },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Terminal,
-                        title = "Ferramentas",
-                        subtitle = "Pacotes Debian",
-                        enabled = phase == Phase.READY && !importing,
-                        onClick = {
-                            toolsQuery = ""
-                            toolsResults = emptyList()
-                            toolsSearching = true
-                            showToolsPicker = true
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, "") }
-                                toolsResults = res
-                                toolsSearching = false
-                            }
-                        },
-                    )
-                    ActionCard(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Rounded.Update,
-                        title = "Atualizar",
-                        subtitle = "App",
-                        enabled = true,
-                        onClick = { checkUpdate(true) },
-                    )
-                }
+                ActionCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Wifi,
+                    title = "Wi-Fi",
+                    subtitle = "Redes salvas",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = {
+                        wifiSsid = ""
+                        wifiPassword = ""
+                        wifiMsg = null
+                        showWifi = true
+                    },
+                )
+                ActionCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.SdStorage,
+                    title = "Importar",
+                    subtitle = "Imagem Linux",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = { picker.launch(arrayOf("application/octet-stream", "application/zstd", "*/*")) },
+                )
+                ActionCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Terminal,
+                    title = "Logs",
+                    subtitle = "Copiar relatório",
+                    enabled = phase != Phase.LAUNCHING,
+                    onClick = {
+                        scope.launch {
+                            val report = withContext(Dispatchers.IO) { RootManager.collectReport() }
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("PhantomBOOT log", report))
+                            android.widget.Toast.makeText(context, "Log copiado", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                )
+                ActionCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Terminal,
+                    title = "Ferramentas",
+                    subtitle = "Pacotes Debian",
+                    enabled = phase == Phase.READY && !importing,
+                    onClick = {
+                        toolsQuery = ""
+                        toolsResults = emptyList()
+                        toolsSearching = true
+                        showToolsPicker = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { RootManager.searchPackages(context, "") }
+                            toolsResults = res
+                            toolsSearching = false
+                        }
+                    },
+                )
             }
 
 
