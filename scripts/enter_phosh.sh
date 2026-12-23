@@ -5,7 +5,7 @@
 # antes da sessao e restaurado por exit_phosh.sh ao final.
 #
 # Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.8
+# SCRIPT_VERSION=2.14.9
 #
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
@@ -799,7 +799,7 @@ esac
 RFK
     chmod 0755 /usr/local/bin/rfkill
 fi
-if ! command -v iw >/dev/null 2>&1; then
+if ! iw --version 2>/dev/null | grep -q 'iw version'; then
     cat > /usr/local/bin/iw <<'IWW'
 #!/bin/sh
     case "$*" in
@@ -1286,7 +1286,7 @@ done
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
 # Garante que o pacote 'iw' esteja instalado (necessario para desativar power management).
 # Sem 'iw', o driver MediaTek ativa power_save ao conectar e o Wi-Fi morre em ~1 min.
-if ! command -v iw >/dev/null 2>&1; then
+if ! iw --version 2>/dev/null | grep -q 'iw version'; then
     if [ -x /usr/bin/apt-get ]; then
         log_inner "iw ausente; tentando instalar via apt (ate 3 tentativas)..."
         for _iwtry in 1 2 3; do
@@ -1301,7 +1301,8 @@ fi
 log_inner "iw: $(command -v iw 2>/dev/null || echo AUSENTE) $(iw --version 2>&1 | head -1)"
 # Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
 _power_save_off() {
-    if command -v iw >/dev/null 2>&1; then
+    # Usa iw real (nao o wrapper de fallback) para desativar 802.11 power save.
+    if iw --version 2>/dev/null | grep -q 'iw version'; then
         iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
         iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
     fi
@@ -1438,6 +1439,7 @@ powersave=2
 [wifi-security]
 key-mgmt=wpa-psk
 psk=$_WIFI_PSK
+pmf=disable
 
 [ipv4]
 method=auto
@@ -1675,209 +1677,31 @@ else
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
-# Keeper de power save: desativa 802.11 power management a cada 10s (MediaTek reativa ao conectar).
-(
-    sleep 10
-    while true; do
-        ip link set "$WLAN_IF" up 2>/dev/null || true
-        _power_save_off
-        sleep 10
-    done
-) &
-# Watchdog leve: monitora wpa_supplicant e NetworkManager, reinicia se cairem.
-# IMPORTANTE: NAO resetar o chip MediaTek aqui. O reset anterior (echo 0/1 em
-# /dev/wmtWifi) disparava falsamente (NO-CARRIER e normal quando desconectado)
-# e matava o Wi-Fi de vez. Apenas recuperacao suave.
-# v2.8.0: intervalo aumentado para 15s; reconexão apenas se desconectado > 30s.
-(
-    # Espera a inicializacao terminar antes de agir (evita falso positivo).
-    sleep 30
-    _wmt_counter=0
-    _disconnected_since=0
-    while true; do
-        sleep 30
-        # Se a interface sumiu do sistema, apenas registra (nao resetar chip).
-        if [ ! -d "/sys/class/net/$WLAN_IF" ]; then
-            log_inner "watchdog: $WLAN_IF ausente em /sys/class/net (sem reset de chip)"
-            sleep 10
-            continue
-        fi
-        if [ -x /usr/sbin/NetworkManager ] && ! pgrep -x NetworkManager >/dev/null 2>&1; then
-            log_inner "watchdog: NetworkManager caiu; reiniciando (suave)"
-            rfkill unblock all 2>/dev/null || true
-            rfkill unblock wifi 2>/dev/null || true
-            ip link set "$WLAN_IF" up 2>/dev/null || true
-            _power_save_off
-            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG >>/tmp/run-out/nm.log 2>&1 &
-            sleep 3
-            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-            nmcli radio wifi on 2>/dev/null || true
-            nmcli networking on 2>/dev/null || true
-        fi
-        if [ -x /usr/sbin/wpa_supplicant ] && pgrep -x NetworkManager >/dev/null 2>&1; then
-            if ! pgrep -x wpa_supplicant >/dev/null 2>&1; then
-                log_inner "watchdog: wpa_supplicant caiu; reiniciando"
-                /usr/sbin/wpa_supplicant -u -s -Dnl80211 -O /run/wpa_supplicant >>/tmp/run-out/wpa.log 2>&1 &
-            fi
-        fi
-        # Manutencao suave: interface up, power_save off, runtime PM on.
-        # NAO resetar o chip (wmtWifi) - isso mata o Wi-Fi.
-        ip link set "$WLAN_IF" up 2>/dev/null || true
-        _power_save_off
-        # Tenta reconectar se nao estiver conectado por mais de 30s.
-        if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; then
-            if [ "$_disconnected_since" = "0" ]; then
-                _disconnected_since="$(date +%s 2>/dev/null || echo 0)"
-            fi
-            _now="$(date +%s 2>/dev/null || echo 0)"
-            _elapsed=$(( _now - _disconnected_since ))
-            if [ "$_elapsed" -ge 30 ]; then
-                log_inner "watchdog: Wi-Fi desconectado ha ${_elapsed}s; tentando reconectar"
-                rfkill unblock all 2>/dev/null || true
-                rfkill unblock wifi 2>/dev/null || true
-                ip link set "$WLAN_IF" up 2>/dev/null || true
-                _power_save_off
-                nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-                nmcli networking on 2>/dev/null || true
-                nmcli radio wifi on 2>/dev/null || true
-                # v2.9.0: tenta apenas o perfil cujo SSID esta visivel no scan.
-                # NAO iterar sobre todos os perfis (cada "connection up" derruba a atual).
-                nmcli device wifi rescan 2>/dev/null || true
-                sleep 2
-                for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
-                    _wssid="$(nmcli -t -f 802-11-wireless.ssid connection show "$_wcn" 2>/dev/null | head -1)"
-                    [ -z "$_wssid" ] && continue
-                    nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_wssid" || continue
-                    _rc="$(nmcli connection up "$_wcn" ifname "$WLAN_IF" 2>&1)"
-                    log_inner "watchdog: connection up $_wcn: ${_rc:-ok}"
-                    nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
-                done
-                # Fallback: tenta nmcli device wifi connect com SSID/senha do wifi.conf,
-                # apenas para SSIDs visiveis no scan.
-                if ! nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100'; then
-                    _wc="/data/local/linux/wifi.conf"
-                    if [ -f "$_wc" ]; then
-                        while IFS='|' read -r _ws _wp; do
-                            [ -z "$_ws" ] && continue
-                            nmcli device show "$WLAN_IF" 2>/dev/null | grep -q 'GENERAL.STATE.*100' && break
-                            nmcli -t -f SSID device wifi list 2>/dev/null | grep -Fxq "$_ws" || continue
-                            _rc="$(nmcli device wifi connect "$_ws" password "$_wp" ifname "$WLAN_IF" 2>&1)"
-                            log_inner "watchdog: device wifi connect $_ws: ${_rc:-ok}"
-                        done < "$_wc"
-                    fi
+# Desativa 802.11 power management via dispatcher do NetworkManager (event-driven,
+# sem loop em segundo plano). O dispatcher roda a cada conexao/reconexao.
+mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+cat > /etc/NetworkManager/dispatcher.d/99-mediatek-power-save <<'NMDISP'
+#!/bin/sh
+IFACE="$1"; ACTION="$2"
+case "$ACTION" in
+    up|connectivity-change|dhcp4-change|dhcp6-change)
+        case "$IFACE" in
+            wlan*|wl*)
+                if iw --version 2>/dev/null | grep -q 'iw version'; then
+                    iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
                 fi
-                # Desativa power management apos reconexao do watchdog.
-                _power_save_off
-                # Forca gateway apos reconexao do watchdog.
-                _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
-                if [ -z "$_gw" ]; then
-                    _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
-                    _prefix="$(echo "$_ip" | cut -d. -f1-3)"
-                    _gw=""
-                    for _cand in "${_prefix}.1" "${_prefix}.254" "${_prefix}.2"; do
-                        [ -z "$_prefix" ] && break
-                        if command -v ping >/dev/null 2>&1; then
-                            ping -c1 -W2 "$_cand" >/dev/null 2>&1 && { _gw="$_cand"; break; }
-                        else
-                            _gw="${_prefix}.1"; break
-                        fi
-                    done
-                    [ -z "$_gw" ] && _gw="${_prefix}.1"
-                    [ -z "$_gw" ] && _gw="192.168.1.1"
-                    for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                        nmcli connection modify "$_wcn" ipv4.gateway "$_gw" 2>/dev/null || true
-                        nmcli connection modify "$_wcn" ipv4.never-default no 2>/dev/null || true
-                        nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
-                    done
-                    ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                    ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                    ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
-                    for _tbl in wlan0 wlan0_local legacy_network local_network; do
-                        ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
-                        ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
-                        ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
-                    done
-                    ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
-                fi
-            fi
-        else
-            _disconnected_since=0
-            # Desativa power management (MediaTek reativa ao conectar).
-            _power_save_off
-            # Garante rota default (main + tabelas de policy routing) mesmo quando conectado.
-            _gw="$(ip route show default 2>/dev/null | awk '{print $3; exit}')"
-            if [ -z "$_gw" ]; then
-                _ip="$(ip -4 addr show "$WLAN_IF" 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | head -1)"
-                _prefix="$(echo "$_ip" | cut -d. -f1-3)"
-                _gw=""
-                for _cand in "${_prefix}.1" "${_prefix}.254" "${_prefix}.2"; do
-                    [ -z "$_prefix" ] && break
-                    if command -v ping >/dev/null 2>&1; then
-                        ping -c1 -W2 "$_cand" >/dev/null 2>&1 && { _gw="$_cand"; break; }
-                    else
-                        _gw="${_prefix}.1"; break
-                    fi
-                done
-                [ -z "$_gw" ] && _gw="${_prefix}.1"
-                [ -z "$_gw" ] && _gw="192.168.1.1"
-                log_inner "watchdog: rota default ausente; aplicando gateway $_gw"
-            fi
-            if [ -n "$_gw" ]; then
-                ip route replace default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                ip route show default 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" 2>/dev/null || true
-                ip route show default 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" onlink 2>/dev/null || true
-                for _tbl in wlan0 wlan0_local legacy_network local_network; do
-                    ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
-                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route add default via "$_gw" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
-                    ip route show table "$_tbl" 2>/dev/null | grep -q default || ip route replace default via "$_gw" dev "$WLAN_IF" table "$_tbl" onlink 2>/dev/null || true
-                done
-                ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
-            fi
-        fi
-        _WLAN_DEV="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
-        [ -n "$_WLAN_DEV" ] && [ -w "$_WLAN_DEV/power/control" ] && echo on > "$_WLAN_DEV/power/control" 2>/dev/null || true
-        for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
-            [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
-        done
-        rfkill unblock wifi 2>/dev/null || true
-        # Mata processos Android de Wi-Fi que possam ter reiniciado (zygote).
-        # A cada ciclo (15s) para garantir que o Android nao interfira.
-        for _awsvc in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl; do
-            if pgrep -x "$_awsvc" >/dev/null 2>&1; then
-                pkill -9 -x "$_awsvc" 2>/dev/null || true
-                log_inner "watchdog: matou processo Android Wi-Fi: $_awsvc"
-            fi
-        done
-        # Re-trigger wmtWifi a cada 30s (mantem Connsys ativo), apenas se a interface caiu.
-        _wmt_counter=$((_wmt_counter + 1))
-        if [ "$((_wmt_counter % 2))" = "0" ] && [ -e /dev/wmtWifi ]; then
-            if [ ! -d "/sys/class/net/$WLAN_IF" ] || ! ip link show "$WLAN_IF" 2>/dev/null | grep -q 'state UP'; then
-                echo 1 > /dev/wmtWifi 2>/dev/null || true
-                log_inner "watchdog: wmtWifi re-trigger (interface down)"
-            fi
-        fi
-    done
-) &
-# Diagnostico periodico de Wi-Fi a cada 60s (salvo em wifi-diag-periodic.txt).
-(
-    sleep 60
-    while true; do
-        {
-            echo "===== WIFI DIAG PERIODICO ($(date)) ====="
-            echo "--- ip link ---"; ip link show "$WLAN_IF" 2>&1
-            echo "--- ip addr ---"; ip addr show "$WLAN_IF" 2>&1
-            echo "--- ip route ---"; ip route show 2>&1
-            echo "--- nmcli device status ---"; nmcli device status 2>&1
-            echo "--- nmcli device show ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|reason|gateway'
-            echo "--- processos Android Wi-Fi ---"; for _p in wificond wlan_assistant vendor.wifi_hal_ext vendor.wifi_hal_legacy vendor.wifi_hal vendor.wifi_hal_aidl wpa_supplicant; do pgrep -x "$_p" >/dev/null 2>&1 && echo "$_p: RODANDO" || echo "$_p: morto"; done
-            echo "--- dmesg wlan/mtk (tail) ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt' | tail -5
-            echo "--- fim ---"
-        } > /tmp/run-out/wifi-diag-periodic.txt 2>&1
-        sleep 60
-    done
-) &
-log_inner "keepalive Wi-Fi e guard de processos Android iniciados"
+                nmcli device set "$IFACE" powersave 2 >/dev/null 2>&1 || true
+                _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
+                [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
+                ;;
+        esac
+        ;;
+esac
+exit 0
+NMDISP
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-mediatek-power-save 2>/dev/null || true
+# Watchdog e diagnosticos periodicos removidos: o NetworkManager autoconecta
+# as redes salvas e o dispatcher 99-mediatek-power-save cuida do power save.
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then

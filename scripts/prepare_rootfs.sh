@@ -150,6 +150,12 @@ apt-get install -y --no-install-recommends \
     wlr-randr \
     ca-certificates \
     pulseaudio \
+    pipewire \
+    wireplumber \
+    pipewire-pulse \
+    pipewire-alsa \
+    libspa-0.2-modules \
+    alsa-ucm-conf \
     alsa-utils \
     network-manager \
     isc-dhcp-client \
