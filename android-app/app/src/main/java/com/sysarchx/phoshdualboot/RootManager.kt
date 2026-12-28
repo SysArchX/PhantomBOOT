@@ -16,7 +16,6 @@ data class DeviceStatus(
     val inputDevices: Int = 0,
     val scriptsInstalled: Boolean = false,
     val binariesInstalled: Boolean = false,
-    val scriptVersion: String? = null,
     val freeDataBytes: Long = 0L,
     val rootChecked: Boolean = false,
     val error: String? = null,
@@ -97,7 +96,6 @@ object RootManager {
             .exec().getOut().any { it.trim() == "yes" }
         val inputCount = countInputDevices()
         val freeBytes = readFreeDataBytes()
-        val installedScriptVersion = readInstalledScriptVersion()
 
         return DeviceStatus(
             rootGranted = true,
@@ -109,7 +107,6 @@ object RootManager {
             scriptsInstalled = scriptsOk,
             binariesInstalled = binariesOk,
             freeDataBytes = freeBytes,
-            scriptVersion = installedScriptVersion,
             error = error,
         )
     }
@@ -339,19 +336,6 @@ object RootManager {
         }
     }
 
-    fun readInstalledScriptVersion(): String? {
-        return try {
-            val out = Shell.cmd(
-                "grep -E '^[#[:space:]]*SCRIPT_VERSION=' ${q("$SCRIPTS_DIR/enter_phosh.sh")} 2>/dev/null | head -1"
-            ).exec().getOut()
-            val line = out.firstOrNull { it.isNotBlank() }?.trim() ?: return null
-            val value = line.substringAfter("SCRIPT_VERSION=").trim().trim('"', '\'')
-            if (value.isBlank()) null else value
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     private fun readImageSize(): Long {
         val out = Shell.cmd(
             "if [ -f ${q(IMAGE_PATH)} ]; then " +
@@ -419,7 +403,7 @@ object RootManager {
         }
     }
 
-    /** Instala os scripts mais recentes baixados do GitHub (raw), com fallback para assets. */
+    /** Instala os scripts embutidos no APK (assets). Atualizam junto com o app. */
     fun installScriptsLatest(context: Context): Pair<Boolean, String?> {
         return try {
             val dirResult = Shell.cmd("mkdir -p ${q(BASE_DIR)} ${q(SCRIPTS_DIR)} ${q(RUN_DIR)}").exec()
@@ -427,8 +411,7 @@ object RootManager {
                 return Pair(false, (dirResult.out + dirResult.err).joinToString("\n").ifBlank { "Falha ao criar diretórios." })
             }
             for (name in ALL_SCRIPTS) {
-                val remote = fetchRemoteScript(name)
-                val raw = remote ?: try {
+                val raw = try {
                     context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }.replace("\r\n", "\n")
                 } catch (t: Throwable) {
                     return Pair(false, t.message ?: "Falha ao ler asset $name.")
@@ -446,22 +429,6 @@ object RootManager {
             Pair(true, null)
         } catch (t: Throwable) {
             Pair(false, t.message ?: "Falha ao instalar scripts.")
-        }
-    }
-
-    private fun fetchRemoteScript(name: String): String? {
-        return try {
-            val url = java.net.URL("https://raw.githubusercontent.com/SysArchX/PhantomBOOT/main/scripts/$name")
-            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 12000
-                setRequestProperty("User-Agent", "PhoshDualBoot")
-            }
-            if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8).replace("\r\n", "\n") }
-        } catch (_: Throwable) {
-            null
         }
     }
 
@@ -673,7 +640,7 @@ object RootManager {
 
     fun launchDualBoot(context: Context, environment: String = "phosh"): Pair<Boolean, String> {
         if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        // Sempre regrava os scripts mais recentes (GitHub, com fallback para assets).
+        // Sempre regrava os scripts embutidos no APK.
         val scripts = installScriptsLatest(context)
         if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
         // Garante que o pacote 'iw' exista na imagem (evita Wi-Fi morrer em ~1 min).

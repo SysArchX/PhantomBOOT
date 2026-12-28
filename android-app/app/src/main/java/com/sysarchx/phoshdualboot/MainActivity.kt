@@ -393,7 +393,7 @@ private fun PhoshApp() {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(if (status.rootGranted) StatusGreen else StatusRed))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "v$version  ·  KernelSU  ·  Scripts: ${status.scriptVersion ?: "?"}",
+                            "v$version  ·  KernelSU",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

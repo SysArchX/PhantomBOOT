@@ -3,10 +3,6 @@
 # Executado como root (KernelSU) para assumir o hardware e iniciar o Phosh
 # nativo em DRM/KMS. O Android (zygote/surfaceflinger/hwcomposer) e parado
 # antes da sessao e restaurado por exit_phosh.sh ao final.
-#
-# Versao do script (lida pelo app para confirmar atualizacao):
-# SCRIPT_VERSION=2.14.12
-#
 # Uso: /system/bin/sh /data/local/linux/scripts/enter_phosh.sh
 #      (a saida padrao/erro deve ser redirecionada para um log pelo chamador)
 
