@@ -1283,33 +1283,14 @@ done
 log_inner "interface Wi-Fi detectada: $WLAN_IF"
 # Remove wrapper de fallback se um 'iw' real estiver disponivel em outro caminho
 # (evita que /usr/local/bin/iw mascare o binario real instalado pelo apt).
-for _real_iw in /usr/bin/iw /bin/iw /sbin/iw; do
+for _real_iw in /usr/sbin/iw /usr/bin/iw /bin/iw /sbin/iw; do
     if [ -x "$_real_iw" ] && "$_real_iw" --version 2>/dev/null | grep -q 'iw version'; then
         rm -f /usr/local/bin/iw
         break
     fi
 done
-# Garante que o pacote 'iw' esteja instalado (necessario para desativar power management).
-# Sem 'iw', o driver MediaTek ativa power_save ao conectar e o Wi-Fi morre em ~1 min.
-if ! iw --version 2>/dev/null | grep -q 'iw version'; then
-    if [ -x /usr/bin/apt-get ]; then
-        log_inner "iw ausente; tentando instalar via apt (ate 3 tentativas)..."
-        for _iwtry in 1 2 3; do
-            command -v iw >/dev/null 2>&1 && break
-            log_inner "iw: tentativa $_iwtry/3"
-            timeout 20 apt-get update >/dev/null 2>&1 || true
-            timeout 40 apt-get install -y --no-install-recommends iw 2>&1 | tail -3 || true
-            # Remove o wrapper de fallback se o apt instalou o 'iw' real.
-            for _real_iw in /usr/bin/iw /bin/iw /sbin/iw; do
-                if [ -x "$_real_iw" ] && "$_real_iw" --version 2>/dev/null | grep -q 'iw version'; then
-                    rm -f /usr/local/bin/iw
-                    break
-                fi
-            done
-            sleep 2
-        done
-    fi
-fi
+# No boot ainda nao ha rede (o NetworkManager conecta depois). O 'iw' real
+# e instalado em segundo plano logo apos a primeira conexao (_install_iw_real).
 log_inner "iw: $(command -v iw 2>/dev/null || echo AUSENTE) $(iw --version 2>&1 | head -1)"
 # Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
 _power_save_off() {
@@ -1331,6 +1312,36 @@ _power_save_off() {
     for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
         [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
     done
+}
+# Instala o 'iw' real assim que houver internet (primeiro boot incluso) e
+# desliga o 802.11 power save do driver MediaTek. O wrapper /usr/local/bin/iw
+# e o wpa_cli (FAIL) nao desligam esse power save; sem o iw real o chip dorme
+# e o Wi-Fi morre perto de 1 min.
+_install_iw_real() {
+    if ! iw --version 2>/dev/null | grep -q 'iw version'; then
+        for _try in 1 2 3 4 5 6 7 8 9 10; do
+            [ -n "$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')" ] || { sleep 3; continue; }
+            if [ -x /usr/bin/apt-get ]; then
+                timeout 20 apt-get -o DPkg::Lock::Timeout=15 update >/tmp/run-out/apt-iw.log 2>&1 || true
+                timeout 30 apt-get -o DPkg::Lock::Timeout=15 install -y --no-install-recommends iw >>/tmp/run-out/apt-iw.log 2>&1 || true
+            fi
+            for _real in /usr/sbin/iw /usr/bin/iw /bin/iw /sbin/iw; do
+                if [ -x "$_real" ] && "$_real" --version 2>/dev/null | grep -q 'iw version'; then
+                    rm -f /usr/local/bin/iw
+                    break 2
+                fi
+            done
+            sleep 3
+        done
+    fi
+    if iw --version 2>/dev/null | grep -q 'iw version'; then
+        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        _psres="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
+        echo "=== [$(date)] iw real ativo: $(command -v iw); power_save: ${_psres:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+        command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
+    else
+        echo "=== [$(date)] iw real ausente apos tentativas de instalar ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+    fi
 }
 log_inner "firmware: /vendor/firmware=$(ls /vendor/firmware 2>/dev/null | wc -l) /lib/firmware=$(ls /lib/firmware 2>/dev/null | wc -l)"
 # Tenta subir a interface mesmo se o nome veio do fallback.
@@ -1599,6 +1610,10 @@ if [ -x /usr/sbin/NetworkManager ]; then
         fi
         if _wifi_connected; then
             log_inner "Wi-Fi conectado com sucesso"
+            # Instala o iw real em segundo plano (agora ha internet) para desligar
+            # o power save do driver MediaTek. O keepalive mantem o enlace ate la.
+            ( _install_iw_real ) &
+            log_inner "iw: instalacao do iw real iniciada em segundo plano (rede ativa)"
             # Desativa power management no driver MediaTek apos conexao.
             # O driver reativa power save quando conecta; sem isso o chip
             # dorme apos ~2 min e o Wi-Fi morre.
