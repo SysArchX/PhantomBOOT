@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# checkpoint_restore.sh — restaura estado bom conhecido a partir de
-# /data/local/linux/checkpoint_backup/.
+# checkpoint_restore.sh — restaura os scripts a partir de
+# /data/local/linux/checkpoint_backup/. Nao mexe na imagem.
 set -u
 BASE="${PHOSH_BASE:-/data/local/linux}"
 CHK="$BASE/checkpoint_backup"
@@ -8,7 +8,5 @@ CHK="$BASE/checkpoint_backup"
 for f in enter_phosh.sh exit_phosh.sh phosh_diag.sh; do
     [ -f "$CHK/$f" ] && cp -f "$CHK/$f" "$BASE/scripts/$f" && echo "restaurado $f"
 done
-if [ -f "$CHK/debian-phosh.img.bak" ]; then
-    cp -f "$CHK/debian-phosh.img.bak" "$BASE/debian-phosh.img" && echo "imagem restaurada"
-fi
+rm -f "$CHK/debian-phosh.img.bak" 2>/dev/null || true
 echo "checkpoint restaurado"

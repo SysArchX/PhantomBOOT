@@ -142,14 +142,15 @@ log "imagem: $IMG"
 
 mkdir -p "$BASE" "$RUN_DIR" || die "nao foi possivel criar $RUN_DIR"
 chmod 1777 "$RUN_DIR" 2>/dev/null || true
-# Checkpoint de segurança: backup de scripts/configs conhecidos como bons.
+# Checkpoint: guarda copia dos scripts conhecidos como bons. Nao copia a imagem.
 _CHK="$BASE/checkpoint_backup"
 mkdir -p "$_CHK" 2>/dev/null || true
 for _f in "$BASE/scripts/enter_phosh.sh" "$BASE/scripts/exit_phosh.sh" "$BASE/scripts/phosh_diag.sh" "$BASE/scripts/hardware_diag.sh"; do
     [ -f "$_f" ] && cp -f "$_f" "$_CHK/" 2>/dev/null || true
 done
-cp -f "$IMG" "$_CHK/debian-phosh.img.bak" 2>/dev/null || true
-log "checkpoint de segurança salvo em $_CHK"
+# Remove backup antigo da imagem (nao usamos nem queremos mais).
+rm -f "$_CHK/debian-phosh.img.bak" 2>/dev/null || true
+log "checkpoint de scripts salvo em $_CHK"
 
 # Lock contra duas sessoes simultaneas. Lock de processo morto e reciclado.
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
