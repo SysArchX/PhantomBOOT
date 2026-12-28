@@ -566,7 +566,8 @@ sleep 1.2
 
 # Para o compositor primeiro (libera DRM master). Mantemos zygote por padrao
 # porque parar o framework pode causar reboot em alguns Samsung/One UI.
-# Defina PHOSH_STOP_ZYGOTE=1 apenas para teste se precisar liberar mais memoria.
+# PHOSH_STOP_ZYGOTE=1 (padrao): para o zygote e remove servicos Wi-Fi do Android que reativam power management.
+# Defina PHOSH_STOP_ZYGOTE=0 apenas se precisar manter o framework Android (pode causar queda de Wi-Fi).
 if [ -s "$RUN_DIR/stopped_hwc" ]; then
     while IFS= read -r _svc; do
         [ -n "$_svc" ] || continue
@@ -1401,7 +1402,7 @@ plugins=keyfile
 [ifupdown]
 managed=true
 [connection]
-wifi.powersave=2
+wifi.powersave=1
 wifi.wake-on-wlan=0
 [device]
 wifi.scan-rand-mac-address=no
@@ -1411,7 +1412,7 @@ managed=1
 NMCONF
 cat > /etc/NetworkManager/conf.d/99-mediatek-fix.conf <<NMFIX
 [connection]
-wifi.powersave=2
+wifi.powersave=1
 wifi.wake-on-wlan=0
 [device]
 wifi.scan-rand-mac-address=no
@@ -1452,7 +1453,7 @@ interface-name=$WLAN_IF
 [wifi]
 mode=infrastructure
 ssid=$_WIFI_SSID
-powersave=2
+powersave=1
 
 [wifi-security]
 key-mgmt=wpa-psk
@@ -1604,7 +1605,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             # dorme apos ~2 min e o Wi-Fi morre.
             _power_save_off
             for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
-                nmcli connection modify "$_wcn" 802-11-wireless.powersave 2 2>/dev/null || true
+                nmcli connection modify "$_wcn" 802-11-wireless.powersave 1 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
             done
             # Forca gateway se o DHCP nao configurou (problema comum em roteadores).
