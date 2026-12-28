@@ -52,11 +52,18 @@ _cap_has_volkey() {
 
 fire_exit() {
     # Garante que apenas uma saida seja disparada (lock atomico).
-    if ( set -C; : > "$TRIGGER" ) 2>/dev/null; then
-        log "$1; voltando ao Android"
-        rm -f "$EXIT_TRIGGER" 2>/dev/null || true
-        /system/bin/sh "$EXIT_SCRIPT" panic-button
+    # Se o trigger antigo e de uma saida que nao esta mais rodando, reaproveita.
+    if ! ( set -C; : > "$TRIGGER" ) 2>/dev/null; then
+        _epid="$(cat "$RUN_DIR/exit.lock/pid" 2>/dev/null || true)"
+        if [ -n "$_epid" ] && kill -0 "$_epid" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$TRIGGER" 2>/dev/null || true
+        ( set -C; : > "$TRIGGER" ) 2>/dev/null || return 0
     fi
+    log "$1; voltando ao Android"
+    rm -f "$EXIT_TRIGGER" 2>/dev/null || true
+    /system/bin/sh "$EXIT_SCRIPT" panic-button
 }
 
 check_hold_timer() {
@@ -132,7 +139,7 @@ watch_trigger_file() {
             # Se fire_exit nao disparou (lock ocupado), apenas remove o gatilho.
             rm -f "$EXIT_TRIGGER" "$RUN_DIR/exit-trigger" 2>/dev/null || true
         fi
-        sleep 0.5
+        sleep 0.2
     done
 }
 

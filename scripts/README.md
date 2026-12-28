@@ -4,7 +4,7 @@ Esta pasta contém os scripts de shell que fazem a troca de tela entre Android (
 
 Nada aqui é instalado por pacote: o app Android lê estes arquivos como **assets** (veja `android-app/app/build.gradle.kts`, `assets.srcDirs("../../scripts")`) e os grava em `/data/local/linux/scripts/` com `chmod 0755` e `chown 0:0`. Portanto, **editar um `.sh` aqui exige recompilar o APK** para chegar ao aparelho — a menos que o copy em `/data/local/linux/scripts/` seja atualizado manualmente via root. O app também reescreve os scripts sempre que `inspect(reinstall=true)` ou `importImage` roda, e o usuário pode forçar isso com "Reinstalar scripts".
 
-O `prepare_rootfs.sh` é a exceção: **não roda no aparelho**. Ele é executado na VPS ARM64 (como root/sudo) para preparar a imagem ext4 `debian-phosh.img` que depois é baixada/importada no aparelho.
+O `prepare_rootfs.sh` é a exceção: **não roda no aparelho**. Ele é executado em uma máquina Linux ARM64 (como root/sudo) para preparar a imagem ext4 `debian-phosh.img` que depois é baixada/importada no aparelho.
 
 ## Arquitetura da troca de tela (visão geral)
 
@@ -39,13 +39,12 @@ Todos vêm de variáveis com padrão (o app não passa nada; usa os padrões):
   - `.phoshdualboot.lock` (em `$BASE`) — lock de sessão única (contém PID)
 - Dentro do chroot: `/tmp/phosh-inner.sh` (script interno), `/tmp/phosh-diag.txt` (diagnóstico), `/tmp/phosh-report/` (relatórios), `/usr/local/bin/systemd-cat` (wrapper), `/etc/udev/rules.d/99-android-input.rules`.
 
-## Relatório remoto (VPS)
+## Relatório local (sem envio remoto)
 
-- URL: `http://163.176.170.31:8080/` (variável `PHOSH_REPORT_URL`). O servidor aceita POST/PUT somente com o cabeçalho `X-Upload-Token` (token embutido em `REPORT_TOKEN`, o mesmo de `RemoteLog.TOKEN`; variável `PHOSH_REPORT_TOKEN` sobrescreve) e grava os logs fora da pasta pública, em `/home/lazaro/phosh-private/uploads/<timestamp>-<X-Filename>`. O GET serve somente arquivos permitidos (APK, imagens, scripts), sem listagem.
-- Cabeçalhos: `X-Upload-Token` e `X-Filename: <nome>.log`.
-- `REPORT_ID` = `phoshdualboot-<modelo>_<data-hora>` (`PHOSH_REPORT_ID` sobrescreve).
-- `enter_phosh.sh` envia relatório do chroot ao final (`$MNT/tmp/phosh-report/android-session-end.txt`, tag `session-end`) tentando `curl` e depois `busybox wget` dentro do chroot.
-- O app Android (`RemoteLog.kt` / `LogReporter.kt`) também envia `boot.log` + logs + `dmesg`. O script faz upload próprio para funcionar mesmo se o app morrer.
+- O app e os scripts **não** enviam nada para servidores remotos.
+- `hardware_diag.sh` grava `$BASE/hardware_report.txt` e `$MNT/tmp/hardware_report.txt` no primeiro boot de cada dispositivo (e grava `$MNT/tmp/render_mode.txt` com `gles2` ou `pixman`).
+- O cartão **Logs** do app copia `boot.log`, `hardware_report.txt`, `last_wifi_session.log`, `run/*` e `dmesg` para a área de transferência.
+- `send_report` dentro do chroot grava apenas `report-<tag>.txt` em `/tmp/run-out` (visível no Android como `$BASE/run/report-<tag>.txt`).
 
 ## `enter_phosh.sh` (830 linhas)
 
@@ -64,7 +63,7 @@ Ordem do fluxo:
 9. Bind de `/sdcard/Download` → `$MNT/home/user/AndroidDownloads` (se existir).
 10. Para o Android: `stop_and_wait` em `surfaceflinger` e nos serviços de HWComposer descobertos dinamicamente (procura por `hwcomposer`/`composer` em `init.svc.*`), grava `stopped_hwc` e `needs_surfaceflinger`. **Zygote é mantido** por padrão (parar o framework pode causar reboot em Samsung/One UI); `PHOSH_STOP_ZYGOTE=1` só para teste. Espera os FDs de DRM fecharem.
 11. Inicia `panic_button.sh` em background (grava `RUN_DIR/trigger` se o combo for detectado; `enter_phosh.sh` também monitora o trigger? — o watchdog dispara `exit_phosh.sh` diretamente).
-12. Funções `upload_file` / `send_report` para enviar relatórios à VPS.
+12. Funções `send_report` para gravar relatórios locais em `/tmp/run-out`. Executa `hardware_diag.sh` (primeiro boot por dispositivo) e define o renderer (GLES2 ou Pixman) lido de `/tmp/render_mode.txt`.
 13a. Inicia `dbus-daemon --system` no chroot e espera `/run/dbus/system_bus_socket` antes do `phosh-session` (v1.1.7). Sem isso o `gnome-session` aborta com `Failed to connect to system bus`.
 13. Gera `/usr/local/bin/systemd-cat` wrapper no chroot: sem journald, o `systemd-cat -t phoc phoc ...` do `phosh-session` falhava com `Failed to create stream fd` e o `phoc` nunca iniciava. O wrapper descarta flags e executa o comando.
 14. Monta o script interno `$MNT/tmp/phosh-inner.sh` (executado dentro do chroot):
@@ -90,7 +89,7 @@ Ordem do fluxo:
 17. Ao final copia logs do chroot, envia relatório `session-end`, remove `/tmp/phosh-inner.sh` e chama `exit_phosh.sh natural` (se der certo, zera flags de montagem/serviços para o `cleanup` não repetir).
 18. `exit $SESSION_RC`.
 
-Variáveis úteis: `PHOSH_IMG`, `PHOSH_BASE`, `PHOSH_MNT`, `PHOSH_STOP_ZYGOTE`, `PHOSH_START_TIMEOUT`, `PHOSH_REPORT_URL`, `PHOSH_REPORT_ID`, `PHOSH_REBOOT_FALLBACK` (lido pelo exit).
+Variáveis úteis: `PHOSH_IMG`, `PHOSH_BASE`, `PHOSH_MNT`, `PHOSH_STOP_ZYGOTE`, `PHOSH_START_TIMEOUT`, `PHOSH_REBOOT_FALLBACK` (lido pelo exit).
 
 ## `exit_phosh.sh` (326 linhas)
 
@@ -123,7 +122,7 @@ Watchdog de retorno de emergência, iniciado em background por `enter_phosh.sh`.
 
 ## `prepare_rootfs.sh` (186 linhas)
 
-Executado **na VPS ARM64** (root/sudo), com a imagem desmontada ou já montada.
+Executado **em uma máquina Linux ARM64** (root/sudo), com a imagem desmontada ou já montada.
 
 - Padrões: `IMG=$HOME/phosh-build/debian-phosh.img`, `MNT=$HOME/phosh-build/mnt` (sobrescreva com `PHOSH_IMG`/`PHOSH_MNT`).
 - Monta a imagem em loop e faz bind de `/dev`, `/dev/pts`, `/proc`, `/sys` e `/etc/resolv.conf` para rodar `apt-get` dentro do chroot; registra montagens (`MOUNTS`, `track_mount`, `ensure_bind`) e desmonta tudo em `cleanup` (trap).
@@ -181,7 +180,6 @@ e recompilar o APK com `./build_apk.sh` (os scripts entram como assets). Testes 
 - Não usar `dd count=0`, não varrer `/proc/*/fd`, não depender de `systemd-cat`/journald no chroot.
 - Qualquer nova montagem deve ser rastreada e desmontada no `cleanup` do enter e no `exit_phosh.sh` (ordem reversa).
 - Qualquer novo log importante deve ir para `$BASE/boot.log` (via `log`/`log_inner`) e ser incluído em `collectReport()` do app.
-- Ao mudar o formato de relatório, manter `RemoteLog`/`LogReporter` e `send_report`/`_upload_via_chroot` compatíveis.
 - Antes de parar serviços Android, fazer toda validação possível.
 - Sempre testar a sintaxe (`bash -n`) e recompilar o APK para atualizar os assets.
 - Comandos no aparelho são executados como root (KernelSU); o app instala os scripts com `chown 0:0`.

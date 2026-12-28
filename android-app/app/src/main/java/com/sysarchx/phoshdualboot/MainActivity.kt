@@ -114,29 +114,6 @@ private fun PhoshApp() {
     var launchError by remember { mutableStateOf<String?>(null) }
     var launchLog by remember { mutableStateOf("") }
     var updateResultMsg by remember { mutableStateOf<String?>(null) }
-    var remoteCmd by remember { mutableStateOf<RemoteCommand?>(null) }
-    var remoteRunning by remember { mutableStateOf(false) }
-    var remoteResult by remember { mutableStateOf<String?>(null) }
-    var remoteAutoRun by remember { mutableStateOf(true) }
-
-    fun runRemote(rc: RemoteCommand) {
-        remoteRunning = true
-        scope.launch {
-            val out = withContext(Dispatchers.IO) {
-                try {
-                    val r = Shell.cmd(rc.command).exec()
-                    (r.out + r.err).joinToString("\n")
-                } catch (e: Throwable) {
-                    e.message ?: "erro"
-                }
-            }
-            RemoteDiagService.reportResult(rc.id, out)
-            RemoteDiagService.pending = null
-            remoteResult = out
-            remoteCmd = null
-            remoteRunning = false
-        }
-    }
 
     var showInstallPkg by remember { mutableStateOf(false) }
     var installPkgStage by remember { mutableStateOf("") }
@@ -251,7 +228,6 @@ private fun PhoshApp() {
     }
 
     LaunchedEffect(Unit) {
-        try { RemoteDiagService.start(context) } catch (_: Throwable) { }
         refresh(true)
         val installResult = withContext(Dispatchers.IO) { Updater.readInstallResult() }
         if (installResult != null) {
@@ -262,25 +238,10 @@ private fun PhoshApp() {
                 launchError = "A atualização anterior falhou: " + installResult.take(400)
             }
         }
-        withContext(Dispatchers.IO) { LogReporter.uploadPendingIfChanged(context) }
         checkUpdate(true)
     }
 
     LaunchedEffect(Unit) { delay(1500); splash = false }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            val p = RemoteDiagService.pending
-            if (p != null && remoteCmd == null && !remoteRunning) {
-                if (remoteAutoRun) {
-                    runRemote(p)
-                } else {
-                    remoteCmd = p
-                }
-            }
-            delay(1000)
-        }
-    }
 
     // Tela cheia de log do boot: fica na tela enquanto o script prepara a sessão.
     LaunchedEffect(consoleMode, phase) {
@@ -574,7 +535,6 @@ private fun PhoshApp() {
                                 }
                                 consoleMode = true
                                 phase = Phase.LAUNCHING
-                                LogReporter.start(context)
                                 val (ok, msg) = withContext(Dispatchers.IO) {
                                     val result = RootManager.launchDualBoot(context, selectedEnv)
                                     Thread.sleep(1200)
@@ -754,42 +714,6 @@ private fun PhoshApp() {
                         importError = null
                         importSuccess = null
                     }
-                },
-            )
-        }
-
-        remoteCmd?.let { rc ->
-            AlertDialog(
-                onDismissRequest = { if (!remoteRunning) { RemoteDiagService.pending = null; remoteCmd = null } },
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("Conexão remota da VPS", fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column {
-                        Text("Conexão remota da sua VPS solicitada. Confirmar?", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(rc.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
-                        Box(modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                            Text(rc.command, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                        remoteResult?.let {
-                            Spacer(Modifier.height(4.dp))
-                            Text(it.take(500), fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        remoteAutoRun = true
-                        RemoteDiagService.autoRun = true
-                        runRemote(rc)
-                    }, enabled = !remoteRunning, shape = RoundedCornerShape(20.dp)) {
-                        Text(if (remoteRunning) "Executando…" else "Confirmar e Executar (Root)")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { RemoteDiagService.pending = null; remoteCmd = null }, enabled = !remoteRunning) { Text("Recusar") }
                 },
             )
         }

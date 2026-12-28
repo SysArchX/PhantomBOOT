@@ -32,22 +32,20 @@ android-app/
 │           ├── MainActivity.kt          # UI completa (Compose)
 │           ├── RootManager.kt           # todas as operações com root
 │           ├── Updater.kt               # verificação/baixar/instalar atualização
-│           ├── BootReceiver.kt          # envio de log ao ligar
-│           ├── LogReporter.kt           # envio contínuo de logs para a VPS
-│           ├── RemoteLog.kt             # HTTP POST para a VPS
+│           ├── DownloadService.kt       # baixa o APK da atualização
 │           └── ui/Theme.kt              # Material 3 + Dynamic Color
 ├── build.gradle.kts / settings.gradle.kts / gradle.properties
 └── gradlew / gradlew.bat / gradle/wrapper
 ```
 
-Importante: `app/build.gradle.kts` define `sourceSets.main.assets.srcDirs("../../scripts")`. Os quatro arquivos de `scripts/` viram assets do APK junto com `e2fsck`, `resize2fs` e `zstd`. **Alterar `scripts/*.sh` exige recompilar o APK.**
+Importante: `app/build.gradle.kts` define `sourceSets.main.assets.srcDirs("../../scripts")`. Os scripts de `scripts/` viram assets do APK junto com `e2fsck`, `resize2fs` e `zstd`. **Alterar `scripts/*.sh` exige recompilar o APK.** Não há versão separada de script: os scripts são reinstalados automaticamente a partir dos assets a cada abertura e a cada início de sessão.
 
 ## AndroidManifest.xml
 
-- Permissões: `INTERNET`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED`.
-- `android:usesCleartextTraffic="true"` (HTTP para a VPS, porta 8080).
+- Permissões: `INTERNET`, `ACCESS_NETWORK_STATE` (usadas apenas pelo updater do GitHub).
 - `MainActivity`: launcher, `exported=true`, `screenOrientation="portrait"`, `configChanges` para não recriar em rotação/tema.
-- `BootReceiver` (`exported=true`): recebe `BOOT_COMPLETED` e `MY_PACKAGE_REPLACED` e chama `LogReporter.uploadOnBoot(context)`.
+- `DownloadService`: baixa o APK da atualização pelo GitHub.
+- Não há serviço, receiver nem envio de logs para servidores remotos.
 
 ## Caminhos no aparelho (`RootManager`)
 
@@ -97,7 +95,7 @@ Funções internas:
 - `checkUpdate(openIfFound)`: chama `Updater.check` em `Dispatchers.IO`; se houver versão nova e `openIfFound=true`, abre o diálogo.
 - `runUpdate()`: baixa o APK (`Updater.download`, progresso 0..100) e instala com `Updater.installAsRoot`; mostra resultado em `updateDone`.
 - `runImport()`: chama `RootManager.importImage` com o tamanho alocado; atualiza estágio/progresso e `status`.
-- `LaunchedEffect(Unit)` inicial: `refresh(true)` (inspect + reinstalar scripts/binários), `LogReporter.uploadPendingIfChanged(context)` e `checkUpdate(false)` (checagem silenciosa ao abrir).
+- `LaunchedEffect(Unit)` inicial: `refresh(true)` (inspect + reinstalar scripts/binários dos assets) e `checkUpdate(true)`.
 
 Componentes/telas:
 
@@ -120,18 +118,14 @@ Componentes/telas:
 
 **Requisito para o updater funcionar:** publicar uma release no GitHub com tag `vX.Y.Z` (> versão instalada) e um asset `.apk`. As notas do diálogo vêm do `body` da release.
 
-## `LogReporter.kt` e `RemoteLog.kt`
+## Logs
 
-- `RemoteLog.URL = "http://163.176.170.31:8080/"`; `upload(remoteName, content)` faz POST com os cabeçalhos `X-Upload-Token` (token fixo em `RemoteLog.TOKEN`, igual ao usado nos scripts) e `X-Filename: remoteName`, corpo texto UTF-8, timeouts 5 s/12 s; o servidor grava fora da pasta pública, em `/home/lazaro/phosh-private/uploads/<timestamp>-<X-Filename>` (sem listagem e sem GET público). Sem o token a VPS responde 403.
-- `LogReporter.start(context)` (chamado durante a sessão pelo app): envia relatório inicial `phoshdualboot-<sessão>-start.log`, depois a cada 2 s coleta o relatório e envia quando o hash muda (`-1..N.log`), por até 15 min; quando `isSessionActive()` fica falso, envia `-final.log` e guarda o hash em `SharedPreferences("phosh_remote_log", "last_hash")`.
-- `LogReporter.uploadPendingIfChanged(context)`: ao abrir o app, se o relatório atual tem hash diferente do salvo, envia `phoshdualboot-startup-<timestamp>.log` e atualiza o hash.
-- `LogReporter.uploadOnBoot(context)`: chamado pelo `BootReceiver`; espera até 15 min por rede ativa (`ConnectivityManager.activeNetwork`), tenta enviar `phoshdualboot-boot-<timestamp>.log` a cada 8 s, para ao conseguir.
+- `RootManager.collectReport()` lê `boot.log`, `hardware_report.txt`, `last_wifi_session.log`, `run/*` e `dmesg`. O cartão **Logs** copia o conteúdo para a área de transferência.
+- Não existe envio remoto de logs.
 
 ## Permissões e pontos de atenção
 
 - O app usa root (KernelSU) para tudo em `RootManager`. Sem root concedido, `inspect` retorna erro e nada roda.
-- `usesCleartextTraffic` é necessário para o HTTP da VPS.
-- `BootReceiver` precisa que o usuário abra o app ao menos uma vez após instalar (Android só entrega o broadcast depois que o app saiu do estado "stopped").
 - `Updater.check`/`download` são síncronos; sempre chamar em thread IO (como a UI já faz).
 - `collectReport()`/`inspect` executam comandos root; não chamar na thread principal.
 - Não testar em aparelho neste host (não há Galaxy A17 conectado); validação aqui é apenas compilação (`./build_apk.sh`) e leitura de código.

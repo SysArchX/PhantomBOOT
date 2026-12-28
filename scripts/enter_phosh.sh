@@ -20,17 +20,6 @@ log "ambiente grafico selecionado: $SELECTED_DE (Phosh-only)"
 RUN_DIR="$BASE/run"
 LOCK_DIR="$BASE/.phoshdualboot.lock"
 
-# Log remoto: a VPS recebe POST/PUT em REPORT_URL somente com token.
-# Os logs ficam fora da pasta publica do servidor.
-REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
-REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-}"
-export PHOSH_REPORT_URL="$REPORT_URL"
-export PHOSH_REPORT_TOKEN="$REPORT_TOKEN"
-_MODEL_SAFE="$(getprop ro.product.model 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')"
-[ -n "$_MODEL_SAFE" ] || _MODEL_SAFE="device"
-REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-${_MODEL_SAFE}-$(date +%Y%m%d-%H%M%S 2>/dev/null || echo boot)}"
-export PHOSH_REPORT_ID="$REPORT_ID"
-
 case "$0" in
     */*) SCRIPT_DIR="${0%/*}" ;;
     *)   SCRIPT_DIR="." ;;
@@ -156,7 +145,7 @@ chmod 1777 "$RUN_DIR" 2>/dev/null || true
 # Checkpoint de segurança: backup de scripts/configs conhecidos como bons.
 _CHK="$BASE/checkpoint_backup"
 mkdir -p "$_CHK" 2>/dev/null || true
-for _f in "$BASE/scripts/enter_phosh.sh" "$BASE/scripts/exit_phosh.sh" "$BASE/scripts/phosh_diag.sh"; do
+for _f in "$BASE/scripts/enter_phosh.sh" "$BASE/scripts/exit_phosh.sh" "$BASE/scripts/phosh_diag.sh" "$BASE/scripts/hardware_diag.sh"; do
     [ -f "$_f" ] && cp -f "$_f" "$_CHK/" 2>/dev/null || true
 done
 cp -f "$IMG" "$_CHK/debian-phosh.img.bak" 2>/dev/null || true
@@ -285,6 +274,10 @@ if ! mountpoint -q "$MNT/tmp/run-out" 2>/dev/null; then
     else
         log "aviso: nao foi possivel montar run-out no chroot"
     fi
+fi
+if [ "$MOUNTED_RUNOUT" = "1" ]; then
+    chmod 1777 "$RUN_DIR" 2>/dev/null || true
+    log "bind run-out ativo: $RUN_DIR <-> $MNT/tmp/run-out (modo $(stat -c %a "$RUN_DIR" 2>/dev/null || echo '?'))"
 fi
 # Bind de scripts para o chroot (permite acesso ao exit_phosh.sh de dentro).
 mkdir -p "$MNT/tmp/run-scripts" 2>/dev/null || true
@@ -422,7 +415,7 @@ if ! chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin
     log "diagnostico: falha ao executar 'id user' dentro do chroot"
     ls -la "$MNT/usr/bin/id" "$MNT/bin/id" 2>&1 | while IFS= read -r _l; do log "diag: $_l"; done || true
     chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id user 2>&1 | tail -5 | while IFS= read -r _l; do log "diag(id): $_l"; done || true
-    die "usuario 'user' nao encontrado/nao validavel na imagem. Rode prepare_rootfs.sh na VPS."
+    die "usuario 'user' nao encontrado/nao validavel na imagem. Rode prepare_rootfs.sh na maquina de preparo."
 fi
 
 _missing=""
@@ -454,7 +447,7 @@ log "rootfs validado"
     echo "android=$(getprop ro.build.version.release 2>/dev/null) sdk=$(getprop ro.build.version.sdk 2>/dev/null)"
     echo "hardware=$(getprop ro.hardware 2>/dev/null) board=$(getprop ro.product.board 2>/dev/null)"
     echo "selinux=$(getenforce 2>/dev/null || echo '?')"
-    echo "report_id=$REPORT_ID"
+    echo "device_id=$(getprop ro.product.model 2>/dev/null)-$(getprop ro.hardware 2>/dev/null)"
     echo "---- /dev/dri ----"
     ls -l /dev/dri 2>&1 || true
     echo "---- /dev/input (contagem) ----"
@@ -474,6 +467,15 @@ log "rootfs validado"
     done
 } > "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
 while IFS= read -r _l; do log "diag: $_l"; done < "$MNT/tmp/phosh-diag.txt" 2>/dev/null || true
+
+# Coletor de hardware/drivers/GPU: roda uma vez por dispositivo (primeiro boot).
+_HW_SCRIPT="$SCRIPT_DIR/hardware_diag.sh"
+if [ -x "$_HW_SCRIPT" ]; then
+    log "executando coletor de hardware..."
+    PHOSH_BASE="$BASE" PHOSH_MNT="$MNT" /system/bin/sh "$_HW_SCRIPT" 2>&1 | while IFS= read -r _l; do log "hwdiag: $_l"; done
+else
+    log "aviso: hardware_diag.sh ausente; usando renderer padrao (pixman)"
+fi
 
 # Compartilha a pasta de downloads do Android sem gastar espaco extra.
 if [ -d /sdcard/Download ]; then
@@ -772,18 +774,6 @@ printf '%s\n' "$WATCHDOG_PID" > "$RUN_DIR/watchdog.pid"
 log "watchdog pid=$WATCHDOG_PID (segure Volume+ e Volume- por 5s para voltar ao Android)"
 
 # ---------------------------------------------------------------------------
-# Agente remoto (VPS -> aparelho): consulta comandos, executa e envia saida
-# ---------------------------------------------------------------------------
-log "iniciando agente remoto"
-if [ -x "$BASE/scripts/remote_agent.sh" ]; then
-    /system/bin/sh "$BASE/scripts/remote_agent.sh" >/dev/null 2>&1 &
-    printf '%s\n' "$!" > "$RUN_DIR/remote_agent.pid"
-    log "agente remoto ativo (pid $!)"
-else
-    log "aviso: remote_agent.sh ausente; canal remoto desativado"
-fi
-
-# ---------------------------------------------------------------------------
 # Sessao grafica: namespace de PID + chroot + seatd + dbus + phosh-session
 # ---------------------------------------------------------------------------
 # Foco exclusivo em Phosh: sem fake-logind (KDE/Plasma removido).
@@ -832,34 +822,12 @@ IWW
     chmod 0755 /usr/local/bin/iw
 fi
 
-REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
-REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-}"
-REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
 REPORT_DIR=/tmp/phosh-report
 mkdir -p "$REPORT_DIR" /var/log /run
 # Limpeza de pacotes residuais de testes anteriores (em background, nao bloqueia o boot).
 if command -v apt-get >/dev/null 2>&1; then
     ( DEBIAN_FRONTEND=noninteractive apt-get purge -y foot konsole sxmo-utils sway waybar wofi lisgd wvkbd plasma-mobile kwin-wayland >/tmp/run-out/pkg-purge.log 2>&1; DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >>/tmp/run-out/pkg-purge.log 2>&1 ) &
 fi
-
-upload_file() {
-    _uf="$1"; _un="$2"
-    [ -s "$_uf" ] || return 0
-    if command -v curl >/dev/null 2>&1; then
-        if curl -sS --max-time 20 -X POST -H "X-Upload-Token: $REPORT_TOKEN" -H "X-Filename: $_un" --data-binary "@$_uf" "$REPORT_URL" >/dev/null 2>&1; then
-            log_inner "log enviado para VPS: $_un"
-            return 0
-        fi
-    fi
-    if [ -x /bin/busybox ]; then
-        if /bin/busybox wget -q -T 20 -O /dev/null --header="X-Upload-Token: $REPORT_TOKEN" --header="X-Filename: $_un" --post-file="$_uf" "$REPORT_URL" >/dev/null 2>&1; then
-            log_inner "log enviado para VPS (busybox): $_un"
-            return 0
-        fi
-    fi
-    log_inner "aviso: falha ao enviar log para VPS: $_un"
-    return 1
-}
 
 send_report() {
     _tag="$1"
@@ -892,7 +860,7 @@ send_report() {
         echo "---- dmesg (tail) ----"
         dmesg 2>/dev/null | tail -80 || true
     } > "$REPORT_DIR/report-$_tag.txt" 2>/dev/null
-    upload_file "$REPORT_DIR/report-$_tag.txt" "${REPORT_ID}-${_tag}.log"
+    cp -f "$REPORT_DIR/report-$_tag.txt" /tmp/run-out/report-$_tag.txt 2>/dev/null || true
 }
 
 # CORRECAO: dentro do chroot nao existe journald. O phosh-session detecta
@@ -940,9 +908,17 @@ log_inner "locale: $(locale 2>/dev/null | tr '\n' ' ')"
 cat > /usr/local/bin/exit-to-android <<'EXIT2AND'
 #!/bin/sh
 # Volta ao Android (PhoshDualBoot).
-# Escreve o gatilho em todos os caminhos possiveis.
+# O gatilho fica em /tmp/run-out, que e o RUN_DIR do Android (bind-mount).
+# O watchdog panic_button.sh detecta o arquivo e chama exit_phosh.sh.
 mkdir -p /tmp/run-out 2>/dev/null || true
-echo 1 > /tmp/run-out/exit-trigger 2>/dev/null || true
+if echo 1 > /tmp/run-out/exit-trigger 2>/dev/null; then
+    echo "[$(date '+%H:%M:%S' 2>/dev/null)] gatilho criado por uid=$(id -u 2>/dev/null)" > /tmp/run-out/exit-button.log 2>/dev/null || true
+    exit 0
+fi
+# Fallback: ultimo recurso, tenta o caminho do host (pode nao existir no chroot).
+echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
+echo "[$(date '+%H:%M:%S' 2>/dev/null)] falha ao criar gatilho (uid=$(id -u 2>/dev/null))" > /tmp/exit-button-err.log 2>/dev/null || true
+exit 1
 EXIT2AND
 chmod 0755 /usr/local/bin/exit-to-android 2>/dev/null || true
 mkdir -p /usr/share/applications 2>/dev/null || true
@@ -1656,22 +1632,32 @@ if [ -x /usr/sbin/NetworkManager ]; then
             # Registra o motivo da queda em last_wifi_session.log.
             (
               _ka_down=0
+              _ka_fail=0
               while :; do
                 _gwka="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
                 [ -z "$_gwka" ] && _gwka="1.1.1.1"
                 ping -c 1 -W 2 "$_gwka" >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || true
                 if iw dev "$WLAN_IF" link 2>/dev/null | grep -q 'Connected to'; then
+                    if [ "$_ka_down" = "1" ]; then
+                        echo "=== [$(date)] watchdog: link recuperado em $WLAN_IF (apos $_ka_fail tentativa(s)) ===" >> /data/local/linux/last_wifi_session.log 2>&1
+                    fi
                     _ka_down=0
+                    _ka_fail=0
                 else
                     if [ "$_ka_down" = "0" ]; then
                         _ka_down=1
                         {
                           echo "=== [$(date)] watchdog: link caiu em $WLAN_IF (tentando recuperar) ==="
+                          echo "--- iface presente? ---"; ls -l "/sys/class/net/$WLAN_IF" 2>&1 | head -2
                           echo "--- nmcli ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state|connection|reason'
                           echo "--- iw ---"; iw dev "$WLAN_IF" link 2>&1
                           echo "--- ip ---"; ip addr show "$WLAN_IF" 2>&1 | head -6
                           echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
                         } >> /data/local/linux/last_wifi_session.log 2>&1
+                    fi
+                    _ka_fail=$((_ka_fail + 1))
+                    if [ ! -e "/sys/class/net/$WLAN_IF" ]; then
+                        echo "=== [$(date)] watchdog: interface $WLAN_IF ausente no kernel ===" >> /data/local/linux/last_wifi_session.log 2>&1
                     fi
                     [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
                     rfkill unblock wifi 2>/dev/null || true
@@ -1693,9 +1679,30 @@ if [ -x /usr/sbin/NetworkManager ]; then
                         done
                         ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
                     fi
+                    # Apos 4 tentativas seguidas sem link (~30s), reinicia o
+                    # NetworkManager/wpa_supplicant para destravar o estado.
+                    if [ $((_ka_fail % 4)) -eq 0 ]; then
+                        {
+                          echo "=== [$(date)] watchdog: link continua caido (tentativa $_ka_fail); reiniciando NetworkManager/wpa_supplicant ==="
+                          echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
+                        } >> /data/local/linux/last_wifi_session.log 2>&1
+                        pkill -x NetworkManager 2>/dev/null || true
+                        pkill -x wpa_supplicant 2>/dev/null || true
+                        sleep 1
+                        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
+                        _power_save_off
+                        ip link set "$WLAN_IF" up 2>/dev/null || true
+                        stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
+                        sleep 5
+                        nmcli radio wifi on 2>/dev/null || true
+                        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+                        nmcli device wifi rescan 2>/dev/null || true
+                        sleep 3
+                        nmcli device connect "$WLAN_IF" >/dev/null 2>&1 || true
+                    fi
                     sleep 3
                 fi
-                sleep 7
+                sleep 5
               done
             ) &
             # Aplica rota default em todas as tabelas de roteamento (main + tabelas
@@ -2321,19 +2328,40 @@ fi
 _prepare_user_settings
 _start=$(date +%s 2>/dev/null || echo 0)
 _start_watchdog
-# Tenta pixman primeiro (estavel, sem artefatos); cai para gles2 se falhar.
-run_session pixman
-SESSION_RC=$?
-if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
-    log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
-    set_phoc_mode "1080x2340@60Hz" "1.75"
-    run_session pixman
-    SESSION_RC=$?
+# Renderer escolhido pelo coletor de hardware (/tmp/render_mode.txt):
+# gles2 quando ha GPU/EGL/GLES2 utilizavel; pixman caso contrario.
+_RENDER_PREF="pixman"
+if [ -r /tmp/render_mode.txt ]; then
+    _rp="$(tr -d ' \r\n' < /tmp/render_mode.txt 2>/dev/null)"
+    case "$_rp" in gles2|pixman) _RENDER_PREF="$_rp" ;; esac
 fi
-if [ "$SESSION_RC" -ne 0 ]; then
-    log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
+log_inner "renderer escolhido pelo coletor de hardware: $_RENDER_PREF"
+_HW_REPORT=/tmp/hardware_report.txt
+if [ -r "$_HW_REPORT" ]; then
+    grep -E '^(gpu_.*|gles2_supported|recommended_renderer|device_key)=' "$_HW_REPORT" 2>/dev/null | while IFS= read -r _l; do log_inner "hwdiag: $_l"; done
+fi
+if [ "$_RENDER_PREF" = "gles2" ]; then
     run_session gles2
     SESSION_RC=$?
+    if [ "$SESSION_RC" -ne 0 ]; then
+        log_inner "gles2 falhou (rc=$SESSION_RC); tentando pixman"
+        run_session pixman
+        SESSION_RC=$?
+    fi
+else
+    run_session pixman
+    SESSION_RC=$?
+    if [ "$SESSION_RC" -ne 0 ] && grep -q 'scale=2.25' /home/user/.config/phoc.ini 2>/dev/null; then
+        log_inner "pixman falhou com scale=2.25; aplicando fallback 1080x2340@60 scale=1.75 e repetindo"
+        set_phoc_mode "1080x2340@60Hz" "1.75"
+        run_session pixman
+        SESSION_RC=$?
+    fi
+    if [ "$SESSION_RC" -ne 0 ]; then
+        log_inner "pixman falhou (rc=$SESSION_RC); tentando gles2"
+        run_session gles2
+        SESSION_RC=$?
+    fi
 fi
 kill "$SESSION_WATCHDOG_PID" 2>/dev/null || true
 wait "$SESSION_WATCHDOG_PID" 2>/dev/null || true
@@ -2347,8 +2375,8 @@ send_report "session"
 if [ -f /tmp/phosh-timeout ]; then
     log_inner "watchdog de inicio disparou; nao vou tentar gles2"
 else
-    # Se o pixman falhou rapido, tenta o renderer gles2 como alternativa.
-    if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ]; then
+    # Se o renderer preferido falhou rapido, tenta o alternativo.
+    if [ "$SESSION_RC" -ne 0 ] && [ $((_end - _start)) -lt 45 ] && [ "$_RENDER_PREF" != "gles2" ]; then
         log_inner "tentando novamente com renderer gles2"
         _start_watchdog
         run_session gles2
@@ -2607,50 +2635,6 @@ if [ -s "$MNT/var/log/phosh-session.pixman.log" ] && [ ! -s "$MNT/var/log/phosh-
     cp -f "$MNT/var/log/phosh-session.pixman.log" "$RUN_DIR/phosh-session.log" 2>/dev/null || true
 fi
 
-# Envia o log completo para a VPS de dentro do chroot (funciona mesmo se o
-# processo do app Android nao estiver mais vivo).
-_upload_via_chroot() {
-    _tag="$1"
-    _src="$MNT/tmp/phosh-report"
-    mkdir -p "$_src" 2>/dev/null || return 0
-    {
-        echo "===== PhoshDualBoot Android report ($_tag) ====="
-        echo "date=$(date 2>/dev/null)"
-        echo "report_id=$REPORT_ID"
-        echo "session_rc=${SESSION_RC:-?}"
-        echo "---- phosh-diag ----"
-        cat "$MNT/tmp/phosh-diag.txt" 2>/dev/null || echo '(sem phosh-diag)'
-        echo "---- boot.log (tail) ----"
-        tail -n 500 "$BASE/boot.log" 2>/dev/null || true
-        for _f in "$RUN_DIR"/*.log; do
-            [ -f "$_f" ] || continue
-            echo "---- $_f ----"
-            tail -n 250 "$_f" 2>/dev/null || true
-        done
-        if [ -f /data/local/linux/last_wifi_session.log ]; then
-            echo "---- /data/local/linux/last_wifi_session.log ----"
-            tail -n 250 /data/local/linux/last_wifi_session.log 2>/dev/null || true
-        fi
-    } > "$_src/android-$_tag.txt" 2>/dev/null
-    _un="${REPORT_ID}-android-${_tag}.log"
-    if [ -x "$MNT/usr/bin/curl" ]; then
-        if chroot "$MNT" /usr/bin/curl -sS --max-time 20 -X POST -H "X-Upload-Token: $REPORT_TOKEN" -H "X-Filename: $_un" \
-            --data-binary "@/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
-            log "log remoto enviado para a VPS (chroot/curl): $_un"
-            return 0
-        fi
-    fi
-    if [ -x "$MNT/bin/busybox" ]; then
-        if chroot "$MNT" /bin/busybox wget -q -T 20 -O /dev/null --header="X-Upload-Token: $REPORT_TOKEN" --header="X-Filename: $_un" \
-            --post-file="/tmp/phosh-report/android-$_tag.txt" "$REPORT_URL" >/dev/null 2>&1; then
-            log "log remoto enviado para a VPS (chroot/busybox): $_un"
-            return 0
-        fi
-    fi
-    log "aviso: envio remoto pelo chroot falhou (o app tambem envia o log)"
-    return 1
-}
-_upload_via_chroot "session-end"
 rm -f "$MNT/tmp/phosh-inner.sh" 2>/dev/null || true
 
 if [ -n "${_OUTER_POWER_PID:-}" ]; then kill "$_OUTER_POWER_PID" 2>/dev/null || true; wait "$_OUTER_POWER_PID" 2>/dev/null || true; fi

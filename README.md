@@ -6,10 +6,11 @@ O Phosh assume diretamente `/dev/dri/card0` via `WLR_BACKENDS=drm`, enquanto a O
 
 ## Estrutura
 
-- `scripts/prepare_rootfs.sh`: prepara a imagem Debian na VPS ARM64 (seatd, Mesa, evtest, grupos).
+- `scripts/prepare_rootfs.sh`: prepara a imagem Debian em uma máquina Linux ARM64 (seatd, Mesa, evtest, grupos).
 - `scripts/enter_phosh.sh`: para o Android gráfico, monta a imagem, inicia `seatd` e lança `phosh-session`.
 - `scripts/exit_phosh.sh`: encerra o Phosh, desmonta tudo e devolve o controle à One UI.
-- `scripts/panic_button.sh`: watchdog de retorno por botões físicos.
+- `scripts/panic_button.sh`: watchdog de retorno por botões físicos e pelo botão "Voltar ao Android".
+- `scripts/hardware_diag.sh`: coletor de hardware/drivers/GPU e escolha GLES2/Pixman no primeiro boot.
 - `android-app/`: aplicativo Kotlin + Jetpack Compose + Material 3 (Dynamic Color) + libsu.
 - `build_apk.sh`: compila o APK debug.
 - `scripts/README.md`: documentação técnica completa dos scripts (fluxo, arquivos de estado, armadilhas).
@@ -20,9 +21,9 @@ O Phosh assume diretamente `/dev/dri/card0` via `WLR_BACKENDS=drm`, enquanto a O
 - Galaxy A17 (Android 16) com KernelSU ativo.
 - Imagem Debian ARM64 em `/data/local/linux/debian-phosh.img` (ou importada pelo app).
 - Acesso root no app (KernelSU).
-- VPS ARM64 para preparar a imagem, se necessário.
+- Máquina Linux ARM64 para preparar a imagem, se necessário.
 
-## 1. Preparar a imagem (VPS ARM64)
+## 1. Preparar a imagem (Linux ARM64)
 
 ```bash
 sudo ./scripts/prepare_rootfs.sh
@@ -78,15 +79,25 @@ O log do boot fica em `/data/local/linux/boot.log`. O app exibe as últimas linh
 
 Logs da sessão (seatd, phosh-session, tentativa gles2/pixman) ficam em `/data/local/linux/run/`.
 
-## Log remoto (VPS)
+## Logs e privacidade
 
-A partir da v1.1.0, o app envia o log para a VPS automaticamente:
+O app não se conecta a nenhum servidor remoto. Não há envio de logs, agente remoto nem canal de comando. Todos os logs ficam no aparelho, em `/data/local/linux/`:
 
-- antes de trocar a tela, a cada mudança de log durante a sessão e ao terminar;
-- na próxima abertura do app, se o último log ainda não foi enviado (ex.: reboot forçado);
-- o script também tenta enviar de dentro do chroot (curl ou busybox wget), caso o app não esteja mais vivo.
+- `boot.log`: saída do boot;
+- `last_wifi_session.log`: quedas e recuperação do Wi-Fi;
+- `hardware_report.txt`: relatório de hardware, drivers, CPU e GPU (gravado no primeiro boot de cada dispositivo);
+- `run/`: logs da sessão (seatd, phosh-session, gles2/pixman, Wi-Fi).
 
-Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` e `X-Filename: phoshdualboot-...log`. Desde a v1.1.6 o envio exige o token; os logs ficam fora da pasta pública do servidor e não podem ser baixados por HTTP.
+O cartão **Logs** do app copia todo esse relatório para a área de transferência. Nada sai do aparelho.
+
+## Renderizador (GLES2 ou Pixman)
+
+No primeiro boot em cada dispositivo, `hardware_diag.sh` coleta modelo, Android, CPU, memória, kernel, GPU/DRM, input, áudio, Wi-Fi e verifica se o chroot tem `/dev/dri/renderD*`, `libEGL`, `libGLESv2` e driver Mesa. Com isso escolhe:
+
+- `gles2`: quando há render node e bibliotecas GLES2/Mesa;
+- `pixman`: caso contrário.
+
+A escolha fica em `hardware_report.txt` (`recommended_renderer=`). O script tenta o renderer escolhido e usa o outro como fallback se falhar. Para forçar: `PHOSH_RENDERER=gles2` ou `PHOSH_RENDERER=pixman` no ambiente do `enter_phosh.sh`.
 
 ## Novidades da v1.1.25
 
@@ -94,16 +105,6 @@ Destino: `POST http://163.176.170.31:8080/` com os cabeçalhos `X-Upload-Token` 
 - Wi-Fi: interface dinâmica, NM gerenciando, wpa_supplicant nl80211, rfkill.
 - Áudio: permissões ALSA para grupo audio, PulseAudio com sink padrão.
 - Desativa phantom process killer para evitar congelamento.
-
-## Servidor VPS (diagnostico remoto)
-
-Para habilitar os endpoints `/remote/*` e o envio de logs, rode na VPS:
-
-```bash
-PHOSH_UPLOAD_TOKEN=***REMOVED*** python3 scripts/vps_server.py
-```
-
-Depois use `scripts/vps_remote_cli.sh full-diag` para enfileirar um diagnostico no aparelho.
 
 ## Novidades da v1.1.40
 

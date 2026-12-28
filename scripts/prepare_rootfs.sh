@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prepare_rootfs.sh
 # Prepara a imagem Debian 13 (Trixie) ARM64 para o PhoshDualBoot.
-# Execute na VPS ARM64 (com sudo/root), com a imagem desmontada ou ja montada.
+# Execute em uma maquina Linux ARM64 (com sudo/root), com a imagem desmontada ou ja montada.
 #
 # Uso:
 #   sudo ./scripts/prepare_rootfs.sh

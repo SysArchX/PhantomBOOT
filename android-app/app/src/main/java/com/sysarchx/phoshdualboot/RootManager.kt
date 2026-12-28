@@ -39,7 +39,7 @@ object RootManager {
     private const val LAUNCH_MARKER = "PHOSHDUALBOOT_LAUNCHED"
     private const val LAUNCH_FAIL_MARKER = "PHOSHDUALBOOT_LAUNCH_FAIL"
 
-    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "remote_agent.sh", "phosh_diag.sh")
+    private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "phosh_diag.sh", "hardware_diag.sh")
     private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
     private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
 
@@ -889,7 +889,11 @@ object RootManager {
         val cmd = buildString {
             append("echo '===== boot.log ====='\n")
             append("cat ${q(LOG_PATH)} 2>/dev/null || echo '(sem boot.log)'\n")
-            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt nm.log wpa.log wifi-diag.txt ucm.log pipewire.log wireplumber.log; do\n")
+            append("echo '===== hardware_report.txt ====='\n")
+            append("cat ${q("$BASE_DIR/hardware_report.txt")} 2>/dev/null || echo '(sem hardware_report)'\n")
+            append("echo '===== last_wifi_session.log ====='\n")
+            append("tail -n 300 ${q("$BASE_DIR/last_wifi_session.log")} 2>/dev/null || echo '(sem last_wifi_session.log)'\n")
+            append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt nm.log wpa.log wifi-diag.txt wifi-diag-inicial.txt ucm.log pipewire.log wireplumber.log; do\n")
             append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; cat ${q(RUN_DIR)}/\$f; fi\n")
             append("done\n")
             append("echo '===== dmesg ====='\n")
