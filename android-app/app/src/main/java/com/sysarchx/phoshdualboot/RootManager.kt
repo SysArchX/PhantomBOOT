@@ -892,7 +892,7 @@ object RootManager {
             append("echo '===== hardware_report.txt ====='\n")
             append("cat ${q("$BASE_DIR/hardware_report.txt")} 2>/dev/null || echo '(sem hardware_report)'\n")
             append("echo '===== last_wifi_session.log ====='\n")
-            append("tail -n 300 ${q("$BASE_DIR/last_wifi_session.log")} 2>/dev/null || echo '(sem last_wifi_session.log)'\n")
+            append("cat ${q("$RUN_DIR/last_wifi_session.log")} 2>/dev/null || cat ${q("$BASE_DIR/last_wifi_session.log")} 2>/dev/null || echo '(sem last_wifi_session.log)'\n")
             append("for f in seatd.log phosh-session.log phosh-session.gles2.log phosh-session.pixman.log phosh-diag.txt nm.log wpa.log wifi-diag.txt wifi-diag-inicial.txt ucm.log pipewire.log wireplumber.log; do\n")
             append("  if [ -f ${q(RUN_DIR)}/\$f ]; then echo \"===== run/\$f =====\"; cat ${q(RUN_DIR)}/\$f; fi\n")
             append("done\n")

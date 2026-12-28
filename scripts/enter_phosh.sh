@@ -1487,7 +1487,7 @@ mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
 cat > /etc/NetworkManager/dispatcher.d/99-mediatek-power-save <<'NMDISP'
 #!/bin/sh
 IFACE="$1"; ACTION="$2"
-LOG=/data/local/linux/last_wifi_session.log
+LOG=/tmp/run-out/last_wifi_session.log
 case "$IFACE" in
     wlan*|wl*)
         case "$ACTION" in
@@ -1516,7 +1516,7 @@ exit 0
 NMDISP
 chmod 0755 /etc/NetworkManager/dispatcher.d/99-mediatek-power-save 2>/dev/null || true
 if [ -x /usr/sbin/NetworkManager ]; then
-    stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
+    stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /tmp/run-out/last_wifi_session.log >/dev/null &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
         sleep 5
@@ -1639,7 +1639,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
                 ping -c 1 -W 2 "$_gwka" >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || true
                 if iw dev "$WLAN_IF" link 2>/dev/null | grep -q 'Connected to'; then
                     if [ "$_ka_down" = "1" ]; then
-                        echo "=== [$(date)] watchdog: link recuperado em $WLAN_IF (apos $_ka_fail tentativa(s)) ===" >> /data/local/linux/last_wifi_session.log 2>&1
+                        echo "=== [$(date)] watchdog: link recuperado em $WLAN_IF (apos $_ka_fail tentativa(s)) ===" >> /tmp/run-out/last_wifi_session.log 2>&1
                     fi
                     _ka_down=0
                     _ka_fail=0
@@ -1653,11 +1653,11 @@ if [ -x /usr/sbin/NetworkManager ]; then
                           echo "--- iw ---"; iw dev "$WLAN_IF" link 2>&1
                           echo "--- ip ---"; ip addr show "$WLAN_IF" 2>&1 | head -6
                           echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
-                        } >> /data/local/linux/last_wifi_session.log 2>&1
+                        } >> /tmp/run-out/last_wifi_session.log 2>&1
                     fi
                     _ka_fail=$((_ka_fail + 1))
                     if [ ! -e "/sys/class/net/$WLAN_IF" ]; then
-                        echo "=== [$(date)] watchdog: interface $WLAN_IF ausente no kernel ===" >> /data/local/linux/last_wifi_session.log 2>&1
+                        echo "=== [$(date)] watchdog: interface $WLAN_IF ausente no kernel ===" >> /tmp/run-out/last_wifi_session.log 2>&1
                     fi
                     [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
                     rfkill unblock wifi 2>/dev/null || true
@@ -1685,14 +1685,14 @@ if [ -x /usr/sbin/NetworkManager ]; then
                         {
                           echo "=== [$(date)] watchdog: link continua caido (tentativa $_ka_fail); reiniciando NetworkManager/wpa_supplicant ==="
                           echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
-                        } >> /data/local/linux/last_wifi_session.log 2>&1
+                        } >> /tmp/run-out/last_wifi_session.log 2>&1
                         pkill -x NetworkManager 2>/dev/null || true
                         pkill -x wpa_supplicant 2>/dev/null || true
                         sleep 1
                         [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
                         _power_save_off
                         ip link set "$WLAN_IF" up 2>/dev/null || true
-                        stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
+                        stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /tmp/run-out/last_wifi_session.log >/dev/null &
                         sleep 5
                         nmcli radio wifi on 2>/dev/null || true
                         nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
@@ -1730,7 +1730,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
             log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
             pkill -x NetworkManager 2>/dev/null || true
             sleep 2
-            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
+            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /tmp/run-out/last_wifi_session.log >/dev/null &
             sleep 6
             rfkill unblock all 2>/dev/null || true
             ip link set "$WLAN_IF" up 2>/dev/null || true
@@ -1802,7 +1802,7 @@ if [ -x /usr/sbin/NetworkManager ]; then
 else
     log_inner "aviso: NetworkManager ausente; iniciando wpa_supplicant direto"
     if [ -x /usr/sbin/wpa_supplicant ]; then
-        /usr/sbin/wpa_supplicant -u -dd -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant 2>&1 | tee -a /tmp/run-out/wpa.log /data/local/linux/last_wifi_session.log >/dev/null &
+        /usr/sbin/wpa_supplicant -u -dd -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant 2>&1 | tee -a /tmp/run-out/wpa.log /tmp/run-out/last_wifi_session.log >/dev/null &
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
