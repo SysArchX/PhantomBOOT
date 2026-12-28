@@ -1520,17 +1520,13 @@ if [ -x /usr/sbin/NetworkManager ]; then
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
     (
         sleep 5
-        for _try in 1 2 3 4 5 6 7 8; do
-            rfkill unblock all 2>/dev/null || true
-            rfkill unblock wifi 2>/dev/null || true
-            ip link set "$WLAN_IF" up 2>/dev/null || true
-            _power_save_off
-            _mout="$(nmcli device set "$WLAN_IF" managed yes 2>&1)"
-            log_inner "nmcli set managed ($_try): ${_mout:-ok}"
-            nmcli networking on 2>/dev/null || true
-            nmcli radio wifi on 2>/dev/null || true
-            sleep 1
-        done
+        rfkill unblock wifi 2>/dev/null || true
+        ip link set "$WLAN_IF" up 2>/dev/null || true
+        _power_save_off
+        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+        nmcli networking on 2>/dev/null || true
+        nmcli radio wifi on 2>/dev/null || true
+        sleep 1
         # Primeiro rescan.
         nmcli device wifi rescan 2>/dev/null || true
         sleep 4
@@ -1628,83 +1624,6 @@ if [ -x /usr/sbin/NetworkManager ]; then
                 nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
             done
-            # Keepalive anti-DTIM + recuperacao automatica se o link cair.
-            # Registra o motivo da queda em last_wifi_session.log.
-            (
-              _ka_down=0
-              _ka_fail=0
-              while :; do
-                _gwka="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
-                [ -z "$_gwka" ] && _gwka="1.1.1.1"
-                ping -c 1 -W 2 "$_gwka" >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || true
-                if iw dev "$WLAN_IF" link 2>/dev/null | grep -q 'Connected to'; then
-                    if [ "$_ka_down" = "1" ]; then
-                        echo "=== [$(date)] watchdog: link recuperado em $WLAN_IF (apos $_ka_fail tentativa(s)) ===" >> /tmp/run-out/last_wifi_session.log 2>&1
-                    fi
-                    _ka_down=0
-                    _ka_fail=0
-                else
-                    if [ "$_ka_down" = "0" ]; then
-                        _ka_down=1
-                        {
-                          echo "=== [$(date)] watchdog: link caiu em $WLAN_IF (tentando recuperar) ==="
-                          echo "--- iface presente? ---"; ls -l "/sys/class/net/$WLAN_IF" 2>&1 | head -2
-                          echo "--- nmcli ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state|connection|reason'
-                          echo "--- iw ---"; iw dev "$WLAN_IF" link 2>&1
-                          echo "--- ip ---"; ip addr show "$WLAN_IF" 2>&1 | head -6
-                          echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
-                        } >> /tmp/run-out/last_wifi_session.log 2>&1
-                    fi
-                    _ka_fail=$((_ka_fail + 1))
-                    if [ ! -e "/sys/class/net/$WLAN_IF" ]; then
-                        echo "=== [$(date)] watchdog: interface $WLAN_IF ausente no kernel ===" >> /tmp/run-out/last_wifi_session.log 2>&1
-                    fi
-                    [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
-                    rfkill unblock wifi 2>/dev/null || true
-                    ip link set "$WLAN_IF" up 2>/dev/null || true
-                    _power_save_off
-                    nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-                    nmcli radio wifi on 2>/dev/null || true
-                    _ka_cn="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: -v d="$WLAN_IF" '$2==d {print $1; exit}')"
-                    if [ -n "$_ka_cn" ]; then
-                        nmcli connection up "$_ka_cn" ifname "$WLAN_IF" >/dev/null 2>&1 || true
-                    else
-                        nmcli device connect "$WLAN_IF" >/dev/null 2>&1 || true
-                    fi
-                    _gwka2="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
-                    if [ -n "$_gwka2" ]; then
-                        ip route replace default via "$_gwka2" dev "$WLAN_IF" 2>/dev/null || true
-                        for _tbl in wlan0 wlan0_local legacy_network local_network; do
-                            ip route replace default via "$_gwka2" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
-                        done
-                        ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
-                    fi
-                    # Apos 4 tentativas seguidas sem link (~30s), reinicia o
-                    # NetworkManager/wpa_supplicant para destravar o estado.
-                    if [ $((_ka_fail % 4)) -eq 0 ]; then
-                        {
-                          echo "=== [$(date)] watchdog: link continua caido (tentativa $_ka_fail); reiniciando NetworkManager/wpa_supplicant ==="
-                          echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
-                        } >> /tmp/run-out/last_wifi_session.log 2>&1
-                        pkill -x NetworkManager 2>/dev/null || true
-                        pkill -x wpa_supplicant 2>/dev/null || true
-                        sleep 1
-                        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
-                        _power_save_off
-                        ip link set "$WLAN_IF" up 2>/dev/null || true
-                        stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /tmp/run-out/last_wifi_session.log >/dev/null &
-                        sleep 5
-                        nmcli radio wifi on 2>/dev/null || true
-                        nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-                        nmcli device wifi rescan 2>/dev/null || true
-                        sleep 3
-                        nmcli device connect "$WLAN_IF" >/dev/null 2>&1 || true
-                    fi
-                    sleep 3
-                fi
-                sleep 5
-              done
-            ) &
             # Aplica rota default em todas as tabelas de roteamento (main + tabelas
             # de policy routing do Android), para que o trafego do usuario (uid 1000)
             # encontre a rota default. Sem isso, a regra 32000 (unreachable) do
@@ -1725,29 +1644,6 @@ if [ -x /usr/sbin/NetworkManager ]; then
         else
             log_inner "Wi-Fi ainda desconectado; autoconnect do NM tentara novamente"
         fi
-        # Se ainda nao ha redes, reinicia o NM uma vez e rescaneia.
-        if ! nmcli device wifi list 2>/dev/null | grep -qE 'Infra|Ad-Hoc|Mesh'; then
-            log_inner "nenhuma rede apos rescan; reiniciando NetworkManager"
-            pkill -x NetworkManager 2>/dev/null || true
-            sleep 2
-            stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /tmp/run-out/last_wifi_session.log >/dev/null &
-            sleep 6
-            rfkill unblock all 2>/dev/null || true
-            ip link set "$WLAN_IF" up 2>/dev/null || true
-            _power_save_off
-            nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
-            nmcli networking on 2>/dev/null || true
-            nmcli radio wifi on 2>/dev/null || true
-            nmcli device wifi rescan 2>/dev/null || true
-            sleep 4
-            nmcli device wifi rescan 2>/dev/null || true
-            sleep 2
-            log_inner "nmcli device $WLAN_IF (2): $(nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state:|connection:|address|reason' | tr '\n' ' ')"
-            log_inner "wifi list (2): $(nmcli device wifi list 2>&1 | head -8 | tr '\n' ' ')"
-        fi
-        # Scan direto final.
-        log_inner "scan direto final (iw): $(iw dev "$WLAN_IF" scan 2>&1 | grep -iE 'SSID:' | head -8 | tr '\n' ' ')"
-    ) &
 # Diagnostico completo de Wi-Fi no inicio da sessao (rodar antes de tentar conectar).
     # Salva em /tmp/run-out/wifi-diag-inicial.txt para o botao Logs do app.
     (
