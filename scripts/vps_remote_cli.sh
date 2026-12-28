@@ -8,7 +8,7 @@ set -u
 
 VPS_URL="${PHOSH_REMOTE_URL:-http://163.176.170.31:8080}"
 VPS_URL="${VPS_URL%/}"
-TOKEN="${PHOSH_REPORT_TOKEN:-***REMOVED***}"
+TOKEN="${PHOSH_REPORT_TOKEN:-}"
 
 have_curl() { command -v curl >/dev/null 2>&1; }
 

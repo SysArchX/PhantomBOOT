@@ -27,7 +27,7 @@ LOCK_DIR="$BASE/.phoshdualboot.lock"
 # Log remoto: a VPS recebe POST/PUT em REPORT_URL somente com token.
 # Os logs ficam fora da pasta publica do servidor.
 REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
-REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-***REMOVED***}"
+REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-}"
 export PHOSH_REPORT_URL="$REPORT_URL"
 export PHOSH_REPORT_TOKEN="$REPORT_TOKEN"
 _MODEL_SAFE="$(getprop ro.product.model 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')"
@@ -827,7 +827,7 @@ IWW
 fi
 
 REPORT_URL="${PHOSH_REPORT_URL:-http://163.176.170.31:8080/}"
-REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-***REMOVED***}"
+REPORT_TOKEN="${PHOSH_REPORT_TOKEN:-}"
 REPORT_ID="${PHOSH_REPORT_ID:-phoshdualboot-inner}"
 REPORT_DIR=/tmp/phosh-report
 mkdir -p "$REPORT_DIR" /var/log /run

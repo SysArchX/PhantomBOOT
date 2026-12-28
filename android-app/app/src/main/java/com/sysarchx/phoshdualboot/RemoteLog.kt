@@ -9,7 +9,7 @@ import java.net.URL
  */
 object RemoteLog {
     const val URL = "http://163.176.170.31:8080/"
-    private const val TOKEN = "***REMOVED***"
+    private const val TOKEN = ""
 
     fun upload(remoteName: String, content: String): Boolean {
         if (content.isBlank()) return false

@@ -32,7 +32,7 @@ class RemoteDiagService : Service() {
         const val CHANNEL_ID = "phosh_remote_diag"
         const val NOTIF_ID = 4242
         const val VPS_URL = "http://163.176.170.31:8080/"
-        const val TOKEN = "***REMOVED***"
+        const val TOKEN = ""
 
         @Volatile var pending: RemoteCommand? = null
         @Volatile var lastResult: String? = null
