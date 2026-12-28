@@ -1714,8 +1714,27 @@ fi
             echo "--- nm.log tail ---"; tail -n 80 /tmp/run-out/nm.log 2>&1
         } > /tmp/run-out/wifi-diag.txt 2>&1
     ) &
-# Watchdog e diagnosticos periodicos removidos: o NetworkManager autoconecta
-# as redes salvas e o dispatcher 99-mediatek-power-save cuida do power save.
+# Keepalive anti-DTIM: ping leve periodico ao gateway mantem o enlace vivo.
+# NAO reinicia servicos nem mexe no NetworkManager (isso derrubava o Wi-Fi).
+log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s (sem reiniciar servicos)"
+(
+    _kac=0
+    while :; do
+        _gwka="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
+        if [ -z "$_gwka" ]; then
+            _kaok=sem-rota
+        elif ping -c 1 -W 2 "$_gwka" >/dev/null 2>&1; then
+            _kaok=ok
+        else
+            _kaok=falhou
+        fi
+        _kac=$((_kac + 1))
+        if [ $((_kac % 3)) -eq 0 ]; then
+            echo "=== [$(date)] keepalive: gw=${_gwka:-nenhum} ping=$_kaok ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+        fi
+        sleep 10
+    done
+) &
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
