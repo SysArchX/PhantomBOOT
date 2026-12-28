@@ -41,7 +41,7 @@ object RootManager {
 
     private val DEVICE_SCRIPTS = listOf("enter_phosh.sh", "exit_phosh.sh", "panic_button.sh", "phosh_diag.sh", "hardware_diag.sh")
     private val ALL_SCRIPTS = DEVICE_SCRIPTS + "prepare_rootfs.sh"
-    private val BINARIES = listOf("e2fsck", "resize2fs", "zstd")
+    private val BINARIES = listOf("e2fsck", "resize2fs", "zstd", "iw")
 
     init {
         Shell.enableVerboseLogging = false
@@ -87,7 +87,8 @@ object RootManager {
             binariesOk = Shell.cmd(
                 "[ -x ${q("$BIN_DIR/e2fsck")} ] && " +
                     "[ -x ${q("$BIN_DIR/resize2fs")} ] && " +
-                    "[ -x ${q("$BIN_DIR/zstd")} ] && echo yes"
+                    "[ -x ${q("$BIN_DIR/zstd")} ] && " +
+                    "[ -x ${q("$BIN_DIR/iw")} ] && echo yes"
             ).exec().getOut().any { it.trim() == "yes" }
         }
 

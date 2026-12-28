@@ -14,6 +14,9 @@ export PATH
 IMG="${PHOSH_IMG:-/data/local/linux/debian-phosh.img}"
 BASE="${PHOSH_BASE:-/data/local/linux}"
 MNT="${PHOSH_MNT:-$BASE/mnt}"
+# Binarios auxiliares (iw estatico etc.) instalados pelo app em $BASE/bin.
+PATH="$BASE/bin:$PATH"
+export PATH
 # Foco exclusivo em Phosh (GNOME Mobile / Adwaita).
 SELECTED_DE="phosh"
 log "ambiente grafico selecionado: $SELECTED_DE (Phosh-only)"
@@ -785,6 +788,20 @@ if command -v cmd >/dev/null 2>&1; then
     cmd vibrator vibrate 120 >/dev/null 2>&1 || true
 fi
 
+# Instala o 'iw' real (estatico, vindo do app) dentro do chroot ANTES do boot,
+# sem depender de apt/rede. Assim o power save do MediaTek e desligado desde o
+# inicio e o Wi-Fi nao cai apos ~1 minuto.
+if [ -x "$BASE/bin/iw" ]; then
+    mkdir -p "$MNT/usr/sbin" "$MNT/usr/bin" "$MNT/usr/local/bin" 2>/dev/null || true
+    cp -f "$BASE/bin/iw" "$MNT/usr/sbin/iw" 2>/dev/null || true
+    cp -f "$BASE/bin/iw" "$MNT/usr/bin/iw" 2>/dev/null || true
+    chmod 0755 "$MNT/usr/sbin/iw" "$MNT/usr/bin/iw" 2>/dev/null || true
+    rm -f "$MNT/usr/local/bin/iw" 2>/dev/null || true
+    log "iw real (estatico) copiado para o chroot: $($BASE/bin/iw --version 2>&1 | head -1)"
+else
+    log "AVISO: $BASE/bin/iw ausente; Wi-Fi pode cair (fallback apt no boot)"
+fi
+
 cat > "$MNT/tmp/phosh-inner.sh" <<'INNER_EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -1318,29 +1335,16 @@ _power_save_off() {
 # e o wpa_cli (FAIL) nao desligam esse power save; sem o iw real o chip dorme
 # e o Wi-Fi morre perto de 1 min.
 _install_iw_real() {
-    if ! iw --version 2>/dev/null | grep -q 'iw version'; then
-        for _try in 1 2 3 4 5 6 7 8 9 10; do
-            [ -n "$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')" ] || { sleep 3; continue; }
-            if [ -x /usr/bin/apt-get ]; then
-                timeout 20 apt-get -o DPkg::Lock::Timeout=15 update >/tmp/run-out/apt-iw.log 2>&1 || true
-                timeout 30 apt-get -o DPkg::Lock::Timeout=15 install -y --no-install-recommends iw >>/tmp/run-out/apt-iw.log 2>&1 || true
-            fi
-            for _real in /usr/sbin/iw /usr/bin/iw /bin/iw /sbin/iw; do
-                if [ -x "$_real" ] && "$_real" --version 2>/dev/null | grep -q 'iw version'; then
-                    rm -f /usr/local/bin/iw
-                    break 2
-                fi
-            done
-            sleep 3
-        done
-    fi
+    # O 'iw' real e instalado antes do boot (binario estatico em $BASE/bin,
+    # copiado para /usr/sbin/iw no chroot). Aqui apenas aplicamos o power save.
     if iw --version 2>/dev/null | grep -q 'iw version'; then
+        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
         iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
         _psres="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
         echo "=== [$(date)] iw real ativo: $(command -v iw); power_save: ${_psres:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
         command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
     else
-        echo "=== [$(date)] iw real ausente apos tentativas de instalar ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+        echo "=== [$(date)] iw real ausente no chroot (binario nao instalado) ===" >> /tmp/run-out/last_wifi_session.log 2>&1
     fi
 }
 log_inner "firmware: /vendor/firmware=$(ls /vendor/firmware 2>/dev/null | wc -l) /lib/firmware=$(ls /lib/firmware 2>/dev/null | wc -l)"
