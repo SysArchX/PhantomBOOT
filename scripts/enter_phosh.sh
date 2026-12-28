@@ -1645,6 +1645,14 @@ if [ -x /usr/sbin/NetworkManager ]; then
         else
             log_inner "Wi-Fi ainda desconectado; autoconnect do NM tentara novamente"
         fi
+    ) &  # fecha o subshell do NetworkManager (removido junto com o watchdog)
+else
+    log_inner "aviso: NetworkManager ausente; iniciando wpa_supplicant direto"
+    if [ -x /usr/sbin/wpa_supplicant ]; then
+        /usr/sbin/wpa_supplicant -u -dd -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant 2>&1 | tee -a /tmp/run-out/wpa.log /tmp/run-out/last_wifi_session.log >/dev/null &
+        log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
+    fi
+fi
 # Diagnostico completo de Wi-Fi no inicio da sessao (rodar antes de tentar conectar).
     # Salva em /tmp/run-out/wifi-diag-inicial.txt para o botao Logs do app.
     (
@@ -1696,13 +1704,6 @@ if [ -x /usr/sbin/NetworkManager ]; then
             echo "--- nm.log tail ---"; tail -n 80 /tmp/run-out/nm.log 2>&1
         } > /tmp/run-out/wifi-diag.txt 2>&1
     ) &
-else
-    log_inner "aviso: NetworkManager ausente; iniciando wpa_supplicant direto"
-    if [ -x /usr/sbin/wpa_supplicant ]; then
-        /usr/sbin/wpa_supplicant -u -dd -s -Dnl80211 -i "$WLAN_IF" -O /run/wpa_supplicant 2>&1 | tee -a /tmp/run-out/wpa.log /tmp/run-out/last_wifi_session.log >/dev/null &
-        log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
-    fi
-fi
 # Watchdog e diagnosticos periodicos removidos: o NetworkManager autoconecta
 # as redes salvas e o dispatcher 99-mediatek-power-save cuida do power save.
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
