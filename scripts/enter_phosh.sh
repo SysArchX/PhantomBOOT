@@ -743,11 +743,21 @@ if command -v rfkill >/dev/null 2>&1; then rfkill unblock all 2>/dev/null || tru
 ip link set wlan0 up 2>/dev/null || true
 # Mantem o WMT/Connsys vivo (nao para wmt_launcher/conninfra_loader).
 for _wproc in wmt_launcher conninfra_loader; do
-    if ! pidof "$_wproc" >/dev/null 2>&1 && [ -x "/vendor/bin/$_wproc" ]; then
-        /vendor/bin/$_wproc >/dev/null 2>&1 &
-        log "relancado processo Wi-Fi do host: $_wproc"
+    _wbin=""
+    for _wdir in /vendor/bin /vendor/bin/hw /system/bin; do
+        if [ -x "$_wdir/$_wproc" ]; then _wbin="$_wdir/$_wproc"; break; fi
+    done
+    if [ -n "$_wbin" ] && ! pidof "$_wproc" >/dev/null 2>&1; then
+        "$_wbin" >/dev/null 2>&1 &
+        log "relancado processo Wi-Fi do host: $_wbin"
     fi
 done
+# Mantem o fd de /dev/wmtWifi aberto: alguns kernels MediaTek desligam o chip
+# por inatividade apos ~60s se nenhum processo mantiver o device aberto.
+if [ -e /dev/wmtWifi ]; then
+    ( exec 9<>/dev/wmtWifi 2>/dev/null || exit 0; while :; do sleep 3600; done ) &
+    log "wmtWifi: fd mantido aberto (pid $!)"
+fi
 {
     echo "=== ip addr show wlan0 ==="
     ip addr show wlan0 2>&1 || true
@@ -1417,14 +1427,19 @@ cat > /etc/NetworkManager/conf.d/99-phoshdualboot.conf <<NMCONF
 plugins=keyfile
 [ifupdown]
 managed=true
+[connection]
+wifi.powersave=2
+wifi.wake-on-wlan=0
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
-wifi.powersave=2
 match-device=interface-name:$WLAN_IF
 managed=1
 NMCONF
 cat > /etc/NetworkManager/conf.d/99-mediatek-fix.conf <<NMFIX
+[connection]
+wifi.powersave=2
+wifi.wake-on-wlan=0
 [device]
 wifi.scan-rand-mac-address=no
 wifi.cloned-mac-address=preserve
@@ -1457,6 +1472,7 @@ id=wifi_${_WIFI_IDX}
 uuid=$_WIFI_UUID
 type=wifi
 autoconnect=true
+autoconnect-retries=0
 autoconnect-priority=100
 interface-name=$WLAN_IF
 
@@ -1476,8 +1492,7 @@ never-default=false
 may-fail=false
 
 [ipv6]
-addr-gen-mode=default
-method=auto
+method=disabled
 NMCONN
         chmod 600 "$_WIFI_FILE" 2>/dev/null || true
         log_inner "rede Wi-Fi pre-configurada: $_WIFI_SSID (autoconnect)"
@@ -1494,6 +1509,40 @@ for _nc in /etc/NetworkManager/system-connections/*.nmconnection; do
         rm -f "$_nc" 2>/dev/null || true
     fi
 done
+# Dispatcher do NetworkManager (criado ANTES de iniciar o NM).
+# Event-driven: reaplica power save off a cada conexao e registra quedas.
+mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+cat > /etc/NetworkManager/dispatcher.d/99-mediatek-power-save <<'NMDISP'
+#!/bin/sh
+IFACE="$1"; ACTION="$2"
+LOG=/data/local/linux/last_wifi_session.log
+case "$IFACE" in
+    wlan*|wl*)
+        case "$ACTION" in
+            up|connectivity-change|dhcp4-change|dhcp6-change)
+                if iw --version 2>/dev/null | grep -q 'iw version'; then
+                    iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
+                fi
+                nmcli device set "$IFACE" powersave 2 >/dev/null 2>&1 || true
+                _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
+                [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
+                ;;
+            down|deactivating|unavailable)
+                {
+                    echo "=== [$(date)] WIFI $ACTION em $IFACE ==="
+                    echo "--- nmcli device ---"; nmcli device show "$IFACE" 2>&1 | head -20
+                    echo "--- iw link ---"; iw dev "$IFACE" link 2>&1
+                    echo "--- power save ---"; iw dev "$IFACE" get power_save 2>&1
+                    echo "--- dmesg wlan/mtk/wmt (tail) ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -25
+                    echo "--- wpa_supplicant vivo ---"; pgrep -a wpa_supplicant 2>&1
+                } >> "$LOG" 2>&1
+                ;;
+        esac
+        ;;
+esac
+exit 0
+NMDISP
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-mediatek-power-save 2>/dev/null || true
 if [ -x /usr/sbin/NetworkManager ]; then
     stdbuf -oL -eL /usr/sbin/NetworkManager --no-daemon --log-level=DEBUG 2>&1 | tee -a /tmp/run-out/nm.log /data/local/linux/last_wifi_session.log >/dev/null &
     log_inner "NetworkManager iniciado (pid $!) backend=wpa_supplicant interface=$WLAN_IF"
@@ -1607,12 +1656,52 @@ if [ -x /usr/sbin/NetworkManager ]; then
                 nmcli connection modify "$_wcn" ipv4.may-fail no 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
             done
-            # Keepalive leve para impedir dormencia DTIM do firmware MediaTek.
-            ( while :; do
+            # Keepalive anti-DTIM + recuperacao automatica se o link cair.
+            # Registra o motivo da queda em last_wifi_session.log.
+            (
+              _ka_down=0
+              while :; do
                 _gwka="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
-                [ -n "$_gwka" ] && ping -i 10 -W 2 "$_gwka" >/dev/null 2>&1 || true
-                sleep 10
-              done ) &
+                [ -z "$_gwka" ] && _gwka="1.1.1.1"
+                ping -c 1 -W 2 "$_gwka" >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || true
+                if iw dev "$WLAN_IF" link 2>/dev/null | grep -q 'Connected to'; then
+                    _ka_down=0
+                else
+                    if [ "$_ka_down" = "0" ]; then
+                        _ka_down=1
+                        {
+                          echo "=== [$(date)] watchdog: link caiu em $WLAN_IF (tentando recuperar) ==="
+                          echo "--- nmcli ---"; nmcli device show "$WLAN_IF" 2>&1 | grep -iE 'state|connection|reason'
+                          echo "--- iw ---"; iw dev "$WLAN_IF" link 2>&1
+                          echo "--- ip ---"; ip addr show "$WLAN_IF" 2>&1 | head -6
+                          echo "--- dmesg ---"; dmesg 2>/dev/null | grep -iE 'wlan|mtk|wmt|cfg80211|nl80211' | tail -20
+                        } >> /data/local/linux/last_wifi_session.log 2>&1
+                    fi
+                    [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
+                    rfkill unblock wifi 2>/dev/null || true
+                    ip link set "$WLAN_IF" up 2>/dev/null || true
+                    _power_save_off
+                    nmcli device set "$WLAN_IF" managed yes 2>/dev/null || true
+                    nmcli radio wifi on 2>/dev/null || true
+                    _ka_cn="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: -v d="$WLAN_IF" '$2==d {print $1; exit}')"
+                    if [ -n "$_ka_cn" ]; then
+                        nmcli connection up "$_ka_cn" ifname "$WLAN_IF" >/dev/null 2>&1 || true
+                    else
+                        nmcli device connect "$WLAN_IF" >/dev/null 2>&1 || true
+                    fi
+                    _gwka2="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
+                    if [ -n "$_gwka2" ]; then
+                        ip route replace default via "$_gwka2" dev "$WLAN_IF" 2>/dev/null || true
+                        for _tbl in wlan0 wlan0_local legacy_network local_network; do
+                            ip route replace default via "$_gwka2" dev "$WLAN_IF" table "$_tbl" 2>/dev/null || true
+                        done
+                        ip rule show 2>/dev/null | grep -q 'lookup main' || ip rule add priority 100 lookup main 2>/dev/null || true
+                    fi
+                    sleep 3
+                fi
+                sleep 7
+              done
+            ) &
             # Aplica rota default em todas as tabelas de roteamento (main + tabelas
             # de policy routing do Android), para que o trafego do usuario (uid 1000)
             # encontre a rota default. Sem isso, a regra 32000 (unreachable) do
@@ -1714,29 +1803,6 @@ else
         log_inner "wpa_supplicant iniciado (pid $!) interface=$WLAN_IF driver=nl80211"
     fi
 fi
-# Desativa 802.11 power management via dispatcher do NetworkManager (event-driven,
-# sem loop em segundo plano). O dispatcher roda a cada conexao/reconexao.
-mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
-cat > /etc/NetworkManager/dispatcher.d/99-mediatek-power-save <<'NMDISP'
-#!/bin/sh
-IFACE="$1"; ACTION="$2"
-case "$ACTION" in
-    up|connectivity-change|dhcp4-change|dhcp6-change)
-        case "$IFACE" in
-            wlan*|wl*)
-                if iw --version 2>/dev/null | grep -q 'iw version'; then
-                    iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
-                fi
-                nmcli device set "$IFACE" powersave 2 >/dev/null 2>&1 || true
-                _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
-                [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
-                ;;
-        esac
-        ;;
-esac
-exit 0
-NMDISP
-chmod 0755 /etc/NetworkManager/dispatcher.d/99-mediatek-power-save 2>/dev/null || true
 # Watchdog e diagnosticos periodicos removidos: o NetworkManager autoconecta
 # as redes salvas e o dispatcher 99-mediatek-power-save cuida do power save.
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
