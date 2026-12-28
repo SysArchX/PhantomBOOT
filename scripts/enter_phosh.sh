@@ -815,7 +815,7 @@ if ! iw --version 2>/dev/null | grep -q 'iw version'; then
     cat > /usr/local/bin/iw <<'IWW'
 #!/bin/sh
     case "$*" in
-    *"set power_save off"*) _if="$(echo "$*" | awk '{print $2}')"; echo on > /sys/class/net/$_if/device/power/control 2>/dev/null; exit 0 ;;
+    *"set power_save off"*) _if="$(echo "$*" | awk '{print $2}')"; echo on > /sys/class/net/$_if/device/power/control 2>/dev/null; command -v wpa_cli >/dev/null 2>&1 && wpa_cli -i "$_if" set power_save 0 >/dev/null 2>&1 || true; exit 0 ;;
     *"scan"*) echo "SSID: (scan indisponivel - use nmcli)"; exit 0 ;;
     *) exit 0 ;;
 esac
@@ -1318,8 +1318,13 @@ _power_save_off() {
         iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
         iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
     fi
+    # Desliga o 802.11 power save pelo wpa_supplicant (funciona sem o 'iw' real).
+    if command -v wpa_cli >/dev/null 2>&1; then
+        wpa_cli -i "$WLAN_IF" set power_save 0 >/dev/null 2>&1 || true
+    fi
+    # No comando 'device set', 3 = desligar o power save (2 = LIGAR).
     if command -v nmcli >/dev/null 2>&1; then
-        nmcli device set "$WLAN_IF" powersave 2 >/dev/null 2>&1 || true
+        nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
     fi
     _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
     [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
@@ -1496,7 +1501,12 @@ case "$IFACE" in
                 if iw --version 2>/dev/null | grep -q 'iw version'; then
                     iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
                 fi
-                nmcli device set "$IFACE" powersave 2 >/dev/null 2>&1 || true
+                if command -v wpa_cli >/dev/null 2>&1; then
+                    _psres="$(wpa_cli -i "$IFACE" set power_save 0 2>&1 | tr '\n' ' ' || true)"
+                    echo "=== [$(date)] power_save off em $IFACE via wpa_cli: ${_psres:-sem resposta} ===" >> "$LOG" 2>&1
+                fi
+                # No comando 'device set', 3 = desligar o power save (2 = LIGAR).
+                nmcli device set "$IFACE" powersave 3 >/dev/null 2>&1 || true
                 _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
                 [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
                 ;;
