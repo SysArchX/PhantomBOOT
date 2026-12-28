@@ -644,8 +644,8 @@ object RootManager {
         // Sempre regrava os scripts embutidos no APK.
         val scripts = installScriptsLatest(context)
         if (!scripts.first) return Pair(false, scripts.second ?: "Falha ao instalar scripts.")
-        // Garante que o pacote 'iw' exista na imagem (evita Wi-Fi morrer em ~1 min).
-        ensureIw(context)
+        // 'iw' real e o binario estatico embutido no APK, copiado para o chroot
+        // antes do boot pelo enter_phosh.sh. Nao instala via apt (gambiarra).
         val binaries = installBinaries(context)
         if (!binaries.first) return Pair(false, binaries.second ?: "Falha ao instalar binários.")
         setSelectedEnvironment(environment)
@@ -824,32 +824,6 @@ object RootManager {
         } else {
             Pair(false, output.ifBlank { "Falha ao instalar ferramentas." })
         }
-    }
-
-    /** Garante que o pacote 'iw' esteja instalado na imagem (necessario para o Wi-Fi nao morrer). */
-    fun ensureIw(context: Context): Pair<Boolean, String> {
-        if (!requestRoot()) return Pair(false, "Root não concedido pelo KernelSU.")
-        // Verifica se ja existe.
-        val check = Shell.cmd("chroot $BASE_DIR/mnt /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v iw' 2>/dev/null || true").exec()
-        // Se o chroot nao esta montado, monta.
-        val mountPoint = "$BASE_DIR/mnt"
-        val alreadyMounted = Shell.cmd("mountpoint -q $mountPoint 2>/dev/null && echo yes || echo no").exec().getOut().firstOrNull() == "yes"
-        if (!alreadyMounted) {
-            val loop = Shell.cmd("losetup -f --show $IMAGE_PATH").exec().getOut().firstOrNull() ?: return Pair(false, "Sem loop device.")
-            Shell.cmd("mkdir -p $mountPoint; mount -t ext4 -o rw,noatime $loop $mountPoint").exec()
-            Shell.cmd("echo $loop > /tmp/phoshdualboot-loop").exec()
-        }
-        val iwPath = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'command -v iw' 2>/dev/null || true").exec().getOut().firstOrNull()?.trim() ?: ""
-        if (iwPath.isNotEmpty()) {
-            if (!alreadyMounted) { Shell.cmd("umount $mountPoint 2>/dev/null || true").exec(); Shell.cmd("losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop").exec() }
-            return Pair(true, "iw ja instalado.")
-        }
-        // Instala iw.
-        Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c 'apt-get update' 2>&1 | tail -3").exec()
-        val r = Shell.cmd("chroot $mountPoint /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive /bin/sh -c 'apt-get install -y --no-install-recommends iw' 2>&1 | tail -5").exec()
-        val ok = r.isSuccess
-        if (!alreadyMounted) { Shell.cmd("sync; umount $mountPoint 2>/dev/null || true").exec(); Shell.cmd("losetup -d \$(cat /tmp/phoshdualboot-loop) 2>/dev/null || true; rm -f /tmp/phoshdualboot-loop").exec() }
-        return if (ok) Pair(true, "iw instalado.") else Pair(false, (r.out + r.err).joinToString("\n"))
     }
 
     /** Pesquisa pacotes disponiveis no repositorio Debian da imagem. */

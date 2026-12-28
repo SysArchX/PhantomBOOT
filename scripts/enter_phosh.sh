@@ -792,12 +792,17 @@ fi
 # sem depender de apt/rede. Assim o power save do MediaTek e desligado desde o
 # inicio e o Wi-Fi nao cai apos ~1 minuto.
 if [ -x "$BASE/bin/iw" ]; then
-    mkdir -p "$MNT/usr/sbin" "$MNT/usr/bin" "$MNT/usr/local/bin" 2>/dev/null || true
-    cp -f "$BASE/bin/iw" "$MNT/usr/sbin/iw" 2>/dev/null || true
-    cp -f "$BASE/bin/iw" "$MNT/usr/bin/iw" 2>/dev/null || true
-    chmod 0755 "$MNT/usr/sbin/iw" "$MNT/usr/bin/iw" 2>/dev/null || true
+    mkdir -p "$MNT/usr/sbin" "$MNT/usr/bin" "$MNT/sbin" "$MNT/bin" 2>/dev/null || true
+    for _dst in "$MNT/usr/sbin/iw" "$MNT/usr/bin/iw" "$MNT/sbin/iw" "$MNT/bin/iw"; do
+        cp -f "$BASE/bin/iw" "$_dst" 2>/dev/null || true
+        chmod 0755 "$_dst" 2>/dev/null || true
+    done
+    # Remove qualquer wrapper de fallback que possa mascarar o iw real.
     rm -f "$MNT/usr/local/bin/iw" 2>/dev/null || true
     log "iw real (estatico) copiado para o chroot: $($BASE/bin/iw --version 2>&1 | head -1)"
+    # Verifica se o iw real funciona no chroot.
+    _iwver="$(chroot "$MNT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/iw --version 2>&1 | head -1)"
+    log "iw real no chroot: ${_iwver:-FALHOU}"
 else
     log "AVISO: $BASE/bin/iw ausente; Wi-Fi pode cair (fallback apt no boot)"
 fi
@@ -816,7 +821,7 @@ export GDK_BACKEND=wayland
 
 log_inner() { printf '[%s] [chroot] %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*"; }
 
-# Fallback: cria wrappers minimos para rfkill/iw se nao existirem no chroot.
+# Fallback: cria wrapper minimo para rfkill se nao existir no chroot.
 if ! command -v rfkill >/dev/null 2>&1; then
     cat > /usr/local/bin/rfkill <<'RFK'
 #!/bin/sh
@@ -828,16 +833,10 @@ esac
 RFK
     chmod 0755 /usr/local/bin/rfkill
 fi
+# NAO cria wrapper para iw: o iw real (estatico) deve estar presente.
+# Se o iw real nao for encontrado, registra erro mas nao mascara com wrapper.
 if ! iw --version 2>/dev/null | grep -q 'iw version'; then
-    cat > /usr/local/bin/iw <<'IWW'
-#!/bin/sh
-    case "$*" in
-    *"set power_save off"*) _if="$(echo "$*" | awk '{print $2}')"; echo on > /sys/class/net/$_if/device/power/control 2>/dev/null; command -v wpa_cli >/dev/null 2>&1 && wpa_cli -i "$_if" set power_save 0 >/dev/null 2>&1 || true; exit 0 ;;
-    *"scan"*) echo "SSID: (scan indisponivel - use nmcli)"; exit 0 ;;
-    *) exit 0 ;;
-esac
-IWW
-    chmod 0755 /usr/local/bin/iw
+    log_inner "ERRO: iw real ausente no chroot (wrapper NAO criado)"
 fi
 
 REPORT_DIR=/tmp/phosh-report
@@ -1335,14 +1334,20 @@ _power_save_off() {
 # e o wpa_cli (FAIL) nao desligam esse power save; sem o iw real o chip dorme
 # e o Wi-Fi morre perto de 1 min.
 _install_iw_real() {
-    # O 'iw' real e instalado antes do boot (binario estatico em $BASE/bin,
-    # copiado para /usr/sbin/iw no chroot). Aqui apenas aplicamos o power save.
+    # O 'iw' real e o binario estatico embutido no APK, copiado para o chroot
+    # antes do boot. Aqui apenas aplicamos o power save.
     if iw --version 2>/dev/null | grep -q 'iw version'; then
-        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
-        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        # Desliga o power save de forma agressiva (repete para garantir).
+        for _i in 1 2 3; do
+            iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+            sleep 0.2
+        done
         _psres="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
         echo "=== [$(date)] iw real ativo: $(command -v iw); power_save: ${_psres:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
         command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
+        # Desliga o power management do dispositivo via sysfs.
+        _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+        [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
     else
         echo "=== [$(date)] iw real ausente no chroot (binario nao instalado) ===" >> /tmp/run-out/last_wifi_session.log 2>&1
     fi
@@ -1514,7 +1519,10 @@ case "$IFACE" in
         case "$ACTION" in
             up|connectivity-change|dhcp4-change|dhcp6-change)
                 if iw --version 2>/dev/null | grep -q 'iw version'; then
-                    iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
+                    for _i in 1 2 3; do
+                        iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
+                        sleep 0.2
+                    done
                 fi
                 if command -v wpa_cli >/dev/null 2>&1; then
                     _psres="$(wpa_cli -i "$IFACE" set power_save 0 2>&1 | tr '\n' ' ' || true)"
@@ -1522,6 +1530,8 @@ case "$IFACE" in
                 fi
                 # No comando 'device set', 3 = desligar o power save (2 = LIGAR).
                 nmcli device set "$IFACE" powersave 3 >/dev/null 2>&1 || true
+                _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
+                [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
                 _wd="$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null || true)"
                 [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
                 ;;
@@ -1734,6 +1744,7 @@ fi
         } > /tmp/run-out/wifi-diag.txt 2>&1
     ) &
 # Keepalive anti-DTIM: ping leve periodico ao gateway mantem o enlace vivo.
+# Tambem desliga o power save periodicamente (o driver MediaTek reativa).
 # NAO reinicia servicos nem mexe no NetworkManager (isso derrubava o Wi-Fi).
 log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s (sem reiniciar servicos)"
 (
@@ -1750,6 +1761,13 @@ log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s (sem reiniciar servi
         _kac=$((_kac + 1))
         if [ $((_kac % 3)) -eq 0 ]; then
             echo "=== [$(date)] keepalive: gw=${_gwka:-nenhum} ping=$_kaok ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+            # Desliga power save periodicamente (driver MediaTek reativa apos conexao).
+            if iw --version 2>/dev/null | grep -q 'iw version'; then
+                iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+            fi
+            command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
+            # Mantem o fd do wmtWifi aberto (evita deep sleep do chip).
+            [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
         fi
         sleep 10
     done
