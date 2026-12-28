@@ -1311,9 +1311,12 @@ log_inner "iw: $(command -v iw 2>/dev/null || echo AUSENTE) $(iw --version 2>&1 
 # Funcao helper para desativar power management (usa iw se disponivel, senao sysfs).
 _power_save_off() {
     # Usa iw real (nao o wrapper de fallback) para desativar 802.11 power save.
+    # Repete varias vezes porque o driver MediaTek reativa rapidamente.
     if iw --version 2>/dev/null | grep -q 'iw version'; then
-        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
-        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        for _ips in 1 2 3 4 5; do
+            iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+            sleep 0.1
+        done
     fi
     # Desliga o 802.11 power save pelo wpa_supplicant (funciona sem o 'iw' real).
     if command -v wpa_cli >/dev/null 2>&1; then
@@ -1338,10 +1341,12 @@ _install_iw_real() {
     # antes do boot. Aqui apenas aplicamos o power save.
     if iw --version 2>/dev/null | grep -q 'iw version'; then
         # Desliga o power save de forma agressiva (repete para garantir).
-        for _i in 1 2 3; do
+        for _i in 1 2 3 4 5 6; do
             iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
-            sleep 0.2
+            sleep 0.1
         done
+        # Tenta tambem via nl80211 raw (alguns drivers MediaTek precisam).
+        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
         _psres="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
         echo "=== [$(date)] iw real ativo: $(command -v iw); power_save: ${_psres:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
         command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
@@ -1519,10 +1524,12 @@ case "$IFACE" in
         case "$ACTION" in
             up|connectivity-change|dhcp4-change|dhcp6-change)
                 if iw --version 2>/dev/null | grep -q 'iw version'; then
-                    for _i in 1 2 3; do
+                    for _i in 1 2 3 4 5; do
                         iw dev "$IFACE" set power_save off >/dev/null 2>&1 || true
-                        sleep 0.2
+                        sleep 0.1
                     done
+                    _psres="$(iw dev "$IFACE" get power_save 2>&1 | tr '\n' ' ')"
+                    echo "=== [$(date)] dispatcher power_save em $IFACE: ${_psres:-sem resposta} ===" >> "$LOG" 2>&1
                 fi
                 if command -v wpa_cli >/dev/null 2>&1; then
                     _psres="$(wpa_cli -i "$IFACE" set power_save 0 2>&1 | tr '\n' ' ' || true)"
@@ -1746,7 +1753,7 @@ fi
 # Keepalive anti-DTIM: ping leve periodico ao gateway mantem o enlace vivo.
 # Tambem desliga o power save periodicamente (o driver MediaTek reativa).
 # NAO reinicia servicos nem mexe no NetworkManager (isso derrubava o Wi-Fi).
-log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s (sem reiniciar servicos)"
+log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s + power save off a cada 5s (sem reiniciar servicos)"
 (
     _kac=0
     while :; do
@@ -1759,19 +1766,46 @@ log_inner "keepalive Wi-Fi: ping leve ao gateway a cada 10s (sem reiniciar servi
             _kaok=falhou
         fi
         _kac=$((_kac + 1))
-        if [ $((_kac % 3)) -eq 0 ]; then
-            echo "=== [$(date)] keepalive: gw=${_gwka:-nenhum} ping=$_kaok ===" >> /tmp/run-out/last_wifi_session.log 2>&1
-            # Desliga power save periodicamente (driver MediaTek reativa apos conexao).
-            if iw --version 2>/dev/null | grep -q 'iw version'; then
+        # Desliga power save a CADA iteracao (nao apenas a cada 30s).
+        # O driver MediaTek reativa power management em segundos; intervalo
+        # de 30s e tarde demais e o chip dorme antes.
+        echo "=== [$(date)] keepalive: gw=${_gwka:-nenhum} ping=$_kaok ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+        if iw --version 2>/dev/null | grep -q 'iw version'; then
+            for _ips in 1 2 3; do
                 iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
-            fi
-            command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
-            # Mantem o fd do wmtWifi aberto (evita deep sleep do chip).
-            [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
+            done
+            _psres="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
+            echo "=== [$(date)] keepalive power_save: ${_psres:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
         fi
+        command -v nmcli >/dev/null 2>&1 && nmcli device set "$WLAN_IF" powersave 3 >/dev/null 2>&1 || true
+        # Desliga power management no dispositivo via sysfs (MediaTek).
+        _wd="$(readlink -f /sys/class/net/$WLAN_IF/device 2>/dev/null || true)"
+        [ -n "$_wd" ] && [ -w "$_wd/power/control" ] && echo on > "$_wd/power/control" 2>/dev/null || true
+        for _pc in /sys/bus/sdio/devices/*/power/control /sys/bus/pci/devices/*/power/control; do
+            [ -w "$_pc" ] && echo on > "$_pc" 2>/dev/null || true
+        done
+        # Mantem o fd do wmtWifi aberto (evita deep sleep do chip).
+        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
         sleep 10
     done
 ) &
+# Loop rapido de desligamento de power save (a cada 5s).
+# Garante que mesmo se o driver reativar entre iteracoes do keepalive,
+# o power save seja desligado rapidamente.
+(
+    while :; do
+        if iw --version 2>/dev/null | grep -q 'iw version'; then
+            iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        fi
+        [ -e /dev/wmtWifi ] && echo 1 > /dev/wmtWifi 2>/dev/null || true
+        sleep 5
+    done
+) &
+# Mantem o fd do wmtWifi aberto permanentemente dentro do chroot.
+if [ -e /dev/wmtWifi ]; then
+    ( exec 9<>/dev/wmtWifi 2>/dev/null || exit 0; while :; do sleep 3600; done ) &
+    log_inner "wmtWifi: fd mantido aberto no chroot (pid $!)"
+fi
 # Audio (PipeWire + ALSA/UCM) dentro do chroot, para o Phosh ter som.
 # Ajusta permissoes do ALSA para o grupo audio do Debian.
 if [ -d /dev/snd ]; then
