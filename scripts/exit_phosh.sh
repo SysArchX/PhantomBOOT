@@ -399,6 +399,7 @@ rm -f "$RUN_DIR"/panic-*.state "$RUN_DIR"/panic-*.state.tmp 2>/dev/null || true
 
 # Libera o wakelock do kernel.
 echo "phosh_dualboot" > /sys/power/wake_unlock 2>/dev/null || true
+echo "phantomboot_wifi" > /sys/power/wake_unlock 2>/dev/null || true
 # Restaura governor padrao para economia de bateria.
 for _g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -w "$_g" ] && echo schedutil > "$_g" 2>/dev/null || true

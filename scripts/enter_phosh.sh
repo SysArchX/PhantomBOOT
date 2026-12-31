@@ -602,6 +602,7 @@ log "Android grafico parado; DRM/KMS livre para o Phosh"
 
 # Wakelock do kernel: impede deep sleep enquanto o zygote esta parado.
 echo "phosh_dualboot" > /sys/power/wake_lock 2>/dev/null || true
+echo "phantomboot_wifi" > /sys/power/wake_lock 2>/dev/null || true
 _AUTOSLEEP_OK=0
 echo off > /sys/power/autosleep 2>/dev/null && _AUTOSLEEP_OK=1 || true
 # Desativa o phantom process killer do Android (evita congelar sessao Phosh).
@@ -922,17 +923,29 @@ log_inner "locale: $(locale 2>/dev/null | tr '\n' ' ')"
 cat > /usr/local/bin/exit-to-android <<'EXIT2AND'
 #!/bin/sh
 # Volta ao Android (PhoshDualBoot).
-# O gatilho fica em /tmp/run-out, que e o RUN_DIR do Android (bind-mount).
-# O watchdog panic_button.sh detecta o arquivo e chama exit_phosh.sh.
+# Tenta criar gatilho para o watchdog; se falhar, mata a sessao Phosh
+# (enter_phosh.sh detecta o fim da sessao e chama exit_phosh.sh).
 mkdir -p /tmp/run-out 2>/dev/null || true
+_ok=0
 if echo 1 > /tmp/run-out/exit-trigger 2>/dev/null; then
     echo "[$(date '+%H:%M:%S' 2>/dev/null)] gatilho criado por uid=$(id -u 2>/dev/null)" > /tmp/run-out/exit-button.log 2>/dev/null || true
-    exit 0
+    _ok=1
 fi
-# Fallback: ultimo recurso, tenta o caminho do host (pode nao existir no chroot).
-echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null || true
-echo "[$(date '+%H:%M:%S' 2>/dev/null)] falha ao criar gatilho (uid=$(id -u 2>/dev/null))" > /tmp/exit-button-err.log 2>/dev/null || true
-exit 1
+# Fallback: tenta o caminho do host (pode nao existir no chroot).
+if [ "$_ok" = "0" ]; then
+    if echo 1 > /data/local/linux/run/exit-trigger 2>/dev/null; then
+        _ok=1
+    fi
+fi
+# Se o gatilho falhou, mata phosh-session/phoc para forcar o retorno.
+if [ "$_ok" = "0" ]; then
+    pkill -TERM -x phosh-session 2>/dev/null || true
+    pkill -TERM -x phoc 2>/dev/null || true
+    sleep 1
+    pkill -KILL -x phosh-session 2>/dev/null || true
+    pkill -KILL -x phoc 2>/dev/null || true
+fi
+exit 0
 EXIT2AND
 chmod 0755 /usr/local/bin/exit-to-android 2>/dev/null || true
 mkdir -p /usr/share/applications 2>/dev/null || true
@@ -1309,12 +1322,30 @@ log_inner "iw: $(command -v iw 2>/dev/null || echo AUSENTE) $(iw --version 2>&1 
 _power_save_off() {
     # Desliga o 802.11 power save uma unica vez (sem loops).
     if iw --version 2>/dev/null | grep -q 'iw version'; then
-        iw dev "$WLAN_IF" set power_save off >/dev/null 2>&1 || true
+        _iwres="$(iw dev "$WLAN_IF" set power_save off 2>&1)"
+        log_inner "iw power_save off: ${_iwres:-ok}"
     fi
+    # Localiza o socket real do wpa_supplicant (/run ou /var/run).
+    _wpa_sock=""
+    for _sd in /run/wpa_supplicant /var/run/wpa_supplicant; do
+        if [ -d "$_sd" ] && ls "$_sd"/* >/dev/null 2>&1; then
+            _wpa_sock="$_sd"
+            break
+        fi
+    done
     if command -v wpa_cli >/dev/null 2>&1; then
+        if [ -n "$_wpa_sock" ]; then
+            _r1="$(wpa_cli -p "$_wpa_sock" -i "$WLAN_IF" driver SETSUSPENDMODE 0 2>&1)"
+            log_inner "wpa_cli SETSUSPENDMODE 0 (socket=$_wpa_sock): ${_r1:-sem resposta}"
+            _r2="$(wpa_cli -p "$_wpa_sock" -i "$WLAN_IF" driver SET_FW_PM 0 2>&1)"
+            log_inner "wpa_cli SET_FW_PM 0 (socket=$_wpa_sock): ${_r2:-sem resposta}"
+        else
+            _r1="$(wpa_cli -i "$WLAN_IF" driver SETSUSPENDMODE 0 2>&1)"
+            log_inner "wpa_cli SETSUSPENDMODE 0 (sem socket): ${_r1:-sem resposta}"
+            _r2="$(wpa_cli -i "$WLAN_IF" driver SET_FW_PM 0 2>&1)"
+            log_inner "wpa_cli SET_FW_PM 0 (sem socket): ${_r2:-sem resposta}"
+        fi
         wpa_cli -i "$WLAN_IF" set power_save 0 >/dev/null 2>&1 || true
-        # Comandos vendor-specific do MediaTek para desativar suspend/firmware power save.
-        wpa_cli -i "$WLAN_IF" driver SETSUSPENDMODE 0 >/dev/null 2>&1 || true
         wpa_cli -i "$WLAN_IF" driver SETPOWERSAVE 0 >/dev/null 2>&1 || true
         wpa_cli -i "$WLAN_IF" driver SET_PS_MODE 0 >/dev/null 2>&1 || true
     fi
@@ -1404,6 +1435,7 @@ managed=true
 [connection]
 wifi.powersave=1
 wifi.wake-on-wlan=0
+wifi.cloned-mac-address=permanent
 [device]
 wifi.scan-rand-mac-address=no
 wifi.backend=wpa_supplicant
@@ -1414,9 +1446,9 @@ cat > /etc/NetworkManager/conf.d/99-mediatek-fix.conf <<NMFIX
 [connection]
 wifi.powersave=1
 wifi.wake-on-wlan=0
+wifi.cloned-mac-address=permanent
 [device]
 wifi.scan-rand-mac-address=no
-wifi.cloned-mac-address=preserve
 NMFIX
 
 # Configura redes Wi-Fi a partir do arquivo wifi.conf (gerado pelo app).
@@ -1454,6 +1486,7 @@ interface-name=$WLAN_IF
 mode=infrastructure
 ssid=$_WIFI_SSID
 powersave=1
+bgscan=
 
 [wifi-security]
 key-mgmt=wpa-psk
@@ -1500,8 +1533,21 @@ case "$IFACE" in
                     echo "=== [$(date)] dispatcher power_save em $IFACE: ${_psres:-sem resposta} ===" >> "$LOG" 2>&1
                 fi
                 if command -v wpa_cli >/dev/null 2>&1; then
+                    _wpa_sock=""
+                    for _sd in /run/wpa_supplicant /var/run/wpa_supplicant; do
+                        if [ -d "$_sd" ] && ls "$_sd"/* >/dev/null 2>&1; then
+                            _wpa_sock="$_sd"
+                            break
+                        fi
+                    done
                     wpa_cli -i "$IFACE" set power_save 0 >/dev/null 2>&1 || true
-                    wpa_cli -i "$IFACE" driver SETSUSPENDMODE 0 >/dev/null 2>&1 || true
+                    if [ -n "$_wpa_sock" ]; then
+                        wpa_cli -p "$_wpa_sock" -i "$IFACE" driver SETSUSPENDMODE 0 >/dev/null 2>&1 || true
+                        wpa_cli -p "$_wpa_sock" -i "$IFACE" driver SET_FW_PM 0 >/dev/null 2>&1 || true
+                    else
+                        wpa_cli -i "$IFACE" driver SETSUSPENDMODE 0 >/dev/null 2>&1 || true
+                        wpa_cli -i "$IFACE" driver SET_FW_PM 0 >/dev/null 2>&1 || true
+                    fi
                     wpa_cli -i "$IFACE" driver SETPOWERSAVE 0 >/dev/null 2>&1 || true
                 fi
                 # No comando 'device set', 3 = desligar o power save (2 = LIGAR).
@@ -1604,6 +1650,28 @@ if [ -x /usr/sbin/NetworkManager ]; then
             # O driver reativa power save quando conecta; sem isso o chip
             # dorme apos ~2 min e o Wi-Fi morre.
             _power_save_off
+            # Reaplica comandos MediaTek via socket apos conexao (uma unica vez).
+            _wpa_sock=""
+            for _sd in /run/wpa_supplicant /var/run/wpa_supplicant; do
+                if [ -d "$_sd" ] && ls "$_sd"/* >/dev/null 2>&1; then
+                    _wpa_sock="$_sd"
+                    break
+                fi
+            done
+            if [ -n "$_wpa_sock" ] && command -v wpa_cli >/dev/null 2>&1; then
+                _r1="$(wpa_cli -p "$_wpa_sock" -i "$WLAN_IF" driver SETSUSPENDMODE 0 2>&1)"
+                log_inner "pos-conexao SETSUSPENDMODE 0: ${_r1:-sem resposta}"
+                _r2="$(wpa_cli -p "$_wpa_sock" -i "$WLAN_IF" driver SET_FW_PM 0 2>&1)"
+                log_inner "pos-conexao SET_FW_PM 0: ${_r2:-sem resposta}"
+            fi
+            # Garante power_save off via iw apos conexao.
+            if iw --version 2>/dev/null | grep -q 'iw version'; then
+                iw dev "$WLAN_IF" set power_save off 2>/dev/null || true
+            fi
+            # Registra estado final no last_wifi_session.log.
+            _ps_final="$(iw dev "$WLAN_IF" get power_save 2>&1 | tr '\n' ' ')"
+            echo "=== [$(date)] estado final power_save em $WLAN_IF: ${_ps_final:-sem resposta} ===" >> /tmp/run-out/last_wifi_session.log 2>&1
+            log_inner "estado final power_save: ${_ps_final:-sem resposta}"
             for _wcn in $(nmcli -t -f NAME connection show 2>/dev/null | grep '^wifi_' || true); do
                 nmcli connection modify "$_wcn" 802-11-wireless.powersave 1 2>/dev/null || true
                 nmcli connection modify "$_wcn" ipv6.method disabled 2>/dev/null || true
@@ -2387,6 +2455,7 @@ _power_toggle() {
         _power_log "tela ligada (brilho e touch restaurados)"
     fi
     echo phosh_dualboot > /sys/power/wake_lock 2>/dev/null || true
+    echo phantomboot_wifi > /sys/power/wake_lock 2>/dev/null || true
     echo off > /sys/power/autosleep 2>/dev/null || true
     rmdir "$_plock" 2>/dev/null || true
 }

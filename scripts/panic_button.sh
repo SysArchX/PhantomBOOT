@@ -58,7 +58,9 @@ fire_exit() {
         if [ -n "$_epid" ] && kill -0 "$_epid" 2>/dev/null; then
             return 0
         fi
-        rm -f "$TRIGGER" 2>/dev/null || true
+        # Lock stale: remove e tenta de novo.
+        rm -f "$TRIGGER" "$RUN_DIR/exit.lock/pid" 2>/dev/null || true
+        rmdir "$RUN_DIR/exit.lock" 2>/dev/null || true
         ( set -C; : > "$TRIGGER" ) 2>/dev/null || return 0
     fi
     log "$1; voltando ao Android"
